@@ -1,0 +1,294 @@
+"""Pure-Python checks (no torch, no weights): input checks, splits, label schema, metrics, conformer matching,
+the zip guard, the reporting shim, and config.json vs the decorators."""
+
+import ast
+import json
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from conftest import make_ppi_fixture, make_sequences, write_conformer_npz
+
+import dplm_data as D
+import dplm_run
+from dplm_tracking import Tracker, final_metrics
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def run_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("TAMARIND_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.delenv("TAMARIND_METRICS_FILE", raising=False)
+    monkeypatch.delenv("TAMARIND_OBJECTIVE", raising=False)
+    from tamarind.finetune import runtime
+
+    runtime._managed.clear()
+    runtime._next_index = 0
+    return tmp_path / "run"
+
+
+def read_metrics(run_dir):
+    return [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines() if line.strip()]
+
+
+# ---------------------------------------------------------------- label schema and splits (ported unchanged)
+def test_label_schema():
+    assert D.detect_label_schema(pd.Series([0.1, 0.5, 2.0]))[0] == "regression"
+    assert D.detect_label_schema(pd.Series(["a", "b", "a"])) == ("classification", ["a", "b"])
+    assert D.detect_label_schema(pd.Series(list(range(30))))[0] == "regression"  # >20 distinct integers
+
+
+def test_split_off_returns_the_same_frame():
+    df = pd.DataFrame({"label": [0, 1] * 5, "sequence": ["A"] * 10})
+    train, valid, test = D.stratified_split(df, 0.0, "classification")
+    assert train is df and valid is df and test is df
+
+
+def test_split_is_stratified_and_deterministic():
+    df = pd.DataFrame({"label": [0] * 20 + [1] * 20, "sequence": list("A" * 40)})
+    a = D.stratified_split(df, 0.25, "classification", test_frac=0.25)
+    b = D.stratified_split(df, 0.25, "classification", test_frac=0.25)
+    assert [len(x) for x in a] == [20, 10, 10] and all(x.equals(y) for x, y in zip(a, b))
+    for part in a:
+        assert set(part["label"]) == {0, 1}
+
+
+def test_split_column_partitions_and_is_validated():
+    df = pd.DataFrame({"label": [0, 1, 0, 1, 0, 1], "s": ["train", "train", "val", "val", "test", "test"]})
+    train, valid, test = D.column_split(df, "s")
+    assert (len(train), len(valid), len(test)) == (2, 2, 2) and "s" not in train.columns
+    assert dplm_run.check_split_column(df, "s") == {"train": 2, "val": 2, "test": 2}
+    with pytest.raises(dplm_run.InputError):
+        dplm_run.check_split_column(df.assign(s="train"), "s")
+
+
+def test_class_weights_and_sampler_weights():
+    df = pd.DataFrame({"label": ["0"] * 9 + ["1"]})
+    weights = D.compute_class_weights(df, ["0", "1"], "classification")
+    assert weights == [pytest.approx(0.555556, abs=1e-6), 5.0]
+    assert D.compute_sample_weights(df, ["0", "1"], weights)[-1] == 5.0
+    assert D.compute_class_weights(df, ["0", "1"], "regression") is None
+
+
+# ---------------------------------------------------------------- the metrics the model card gets
+def test_classification_metrics_from_headerless_tsv(tmp_path):
+    tsv = tmp_path / "test_predictions.csv"
+    tsv.write_text("a\tb\t0.9\t0.1\t0\na\tb\t0.2\t0.8\t1\na\tb\t0.6\t0.4\t1\na\tb\t0.3\t0.7\t0\n")
+    metrics = final_metrics("classification", tsv, D.classification_metrics_from_predictions)
+    assert metrics["test/acc"] == 0.5 and metrics["test/auroc"] == 0.75 and "test/f1" in metrics  # 3 of 4 pos/neg pairs ordered
+
+
+def test_regression_registers_metrics_the_built_in_never_did(tmp_path):
+    tsv = tmp_path / "test_predictions.csv"
+    rows = [(f"r{i}", "unknown", 0.1 * i + 0.01 * (i % 2), 0.1 * i) for i in range(8)]
+    tsv.write_text("\n".join("\t".join(str(c) for c in r) for r in rows) + "\n")
+    metrics = final_metrics("regression", tsv, D.classification_metrics_from_predictions)
+    assert set(metrics) == {"test/mse", "test/mae", "test/spearman", "test/pearson", "test/r2"}
+    assert metrics["test/spearman"] > 0.9
+
+
+def test_prediction_rows_name_the_headerless_columns(tmp_path):
+    ppi = tmp_path / "ppi.tsv"
+    ppi.write_text("row_0_a\trow_0_b\t0.3000\t0.7000\t0\n")
+    (row,) = dplm_run.read_prediction_rows(ppi, "ppi", ["0", "1"])
+    assert row["name_1"] == "row_0_a" and row["score"] == 0.7 and row["predicted_class"] == "1" and row["label"] == 0
+    reg = tmp_path / "reg.tsv"
+    reg.write_text("row_0\tunknown\t1.5\t0\n")
+    (row,) = dplm_run.read_prediction_rows(reg, "property", None)
+    assert row["prediction"] == 1.5 and row["score"] == 1.5 and row["protein_type"] == "unknown"
+    cls = tmp_path / "cls.tsv"
+    cls.write_text("row_0\t0.1000\t0.2000\t0.7000\t2\n")
+    (row,) = dplm_run.read_prediction_rows(cls, "property", ["a", "b", "c"])
+    assert row["prob_2"] == 0.7 and row["score"] == 0.7 and row["predicted_class"] == "c"
+
+
+# ---------------------------------------------------------------- conformer and a3m matching
+def test_conformer_map_matches_by_the_npz_sequence_not_the_folder(tmp_path):
+    seqs = make_sequences(3)
+    dirs = []
+    for i, s in enumerate(reversed(seqs)):  # folder order and names do not match the CSV order
+        write_conformer_npz(tmp_path / f"zz{i}", s)
+        dirs.append(tmp_path / f"zz{i}")
+    mapping = D.build_conformer_map(seqs, dirs)
+    for s in seqs:
+        assert D.parse_npz_query(mapping[s]) == s
+    with pytest.raises(ValueError, match="no matching precomputed BioEmu conformer output"):
+        D.build_conformer_map(seqs + ["MKV" * 8], dirs)
+
+
+def test_a3m_map_matches_by_query(tmp_path):
+    seq = make_sequences(1)[0]
+    a3m = tmp_path / "x.a3m"
+    a3m.write_text(f">query\n{seq}\n>hit\n{seq}\n")
+    assert D.build_msa_map([seq], [a3m])[seq] == a3m
+
+
+def test_zip_with_a_path_outside_the_archive_is_refused(tmp_path):
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("../escape/batch_0.npz", b"x")
+    with pytest.raises(dplm_run.InputError, match="outside the archive"):
+        dplm_run.extract_conformer_zip(bad, tmp_path / "dest")
+    assert not (tmp_path / "escape").exists()
+
+
+def test_zip_without_npz_is_refused(tmp_path):
+    empty = tmp_path / "empty.zip"
+    with zipfile.ZipFile(empty, "w") as zf:
+        zf.writestr("readme.txt", "no conformers here")
+    with pytest.raises(dplm_run.InputError, match="batch_"):
+        dplm_run.extract_conformer_zip(empty, tmp_path / "dest")
+
+
+def test_flat_zip_is_grouped_by_each_npz_sequence(tmp_path):
+    seqs = make_sequences(2)
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    for i, s in enumerate(seqs):
+        write_conformer_npz(tmp_path / f"one{i}", s)
+        (flat / f"batch_{i}.npz").write_bytes((tmp_path / f"one{i}" / "batch_0.npz").read_bytes())
+    zip_path = tmp_path / "flat.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in sorted(flat.glob("*.npz")):
+            zf.write(f, f.name)
+    dirs = dplm_run.extract_conformer_zip(zip_path, tmp_path / "dest")
+    assert len(dirs) == 2
+    assert {D.parse_npz_query(d) for d in dirs} == set(seqs)
+
+
+def test_no_conformers_and_no_a3m_is_an_error_not_a_network_call(tmp_path):
+    with pytest.raises(dplm_run.InputError, match="Neither was supplied"):
+        dplm_run.build_shp_map_for(["AAAA"], 3, "t", tmp_path, conformer_dirs=None, a3m_dir=None)
+
+
+def test_training_frame_checks(tmp_path):
+    csv, _ = make_ppi_fixture(tmp_path)
+    p = dplm_run.TrainParams(task="ppi", csv_path=csv, label_column="interacts", protein_a_column="protein_a",
+                             protein_b_column="protein_b")
+    df = dplm_run.prepare_training_frame(p)
+    assert {"sequence_a", "sequence_b", "label"} <= set(df.columns) and set(df["label"]) == {"0", "1"}
+    with pytest.raises(dplm_run.InputError, match="Test Split needs a Validation Split"):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(**{**p.__dict__, "test_split": 0.1}))
+    with pytest.raises(dplm_run.InputError, match="missing required column"):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(**{**p.__dict__, "label_column": "nope"}))
+
+
+# ---------------------------------------------------------------- the reporting shim, with a fake model
+class FakeModel:
+    def __init__(self):
+        self.step = 0
+        self.epoch = 0
+
+        class Sched:
+            @staticmethod
+            def get_last_lr():
+                return [2e-5]
+
+        self.lr_scheduler = Sched()
+
+
+def make_tracker(subtype="classification", total_steps=10):
+    return Tracker(task_subtype=subtype, total_steps=total_steps, model_json={"task": "ppi", "conformers": 3},
+                   sidecar={"tool": "dynamicsplm-finetune"}, save_path=Path("/nonexistent"))
+
+
+def test_sixteen_micro_batches_report_one_mean_point(run_dir):
+    tracker = make_tracker()
+    model = FakeModel()
+    for i in range(16):
+        tracker.on_info(model, {"train_acc": float(i % 2), "train_auroc": 0.5, "train_loss": float(i), "avg_gate": 0})
+    model.step = 1
+    tracker.on_info(model, {"train_acc": 1.0, "train_auroc": 0.5, "train_loss": 4.0, "avg_gate": 0})
+    tracker.flush()
+    points = [m for m in read_metrics(run_dir) if "train/loss" in m]
+    assert [(p["step"], p["train/loss"]) for p in points] == [(0, 7.5), (1, 4.0)]
+    assert points[0]["train/acc"] == 0.5 and points[0]["train/lr"] == 2e-5
+    assert not any("avg_gate" in k for m in points for k in m)
+
+
+def test_regression_train_loss_is_counted_once(run_dir):
+    tracker = make_tracker("regression")
+    model = FakeModel()
+    tracker.on_info(model, {"train_loss": 2.0, "loss": 2.0, "task_loss": 2.0, "avg_gate": 0})
+    tracker.flush()
+    (point,) = [m for m in read_metrics(run_dir) if "train/loss" in m]
+    assert point["train/loss"] == 2.0 and "train/task_loss" not in point
+
+
+@pytest.mark.parametrize("subtype,info,score", [
+    ("classification", {"valid_acc": 0.75, "valid_auroc": 0.9, "valid_loss": 0.4}, 0.75),
+    ("regression", {"valid_loss": 0.25}, -0.25),
+])
+def test_val_score_is_the_built_in_selection_metric_higher_is_better(run_dir, subtype, info, score):
+    tracker = make_tracker(subtype)
+    model = FakeModel()
+    model.step = 5
+    tracker.on_info(model, info)
+    (point,) = [m for m in read_metrics(run_dir) if "val/score" in m]
+    assert point["val/score"] == score and point["step"] == 5 and point["val/loss"] == info["valid_loss"]
+
+
+def test_checkpoint_is_the_complete_artifact(run_dir, tmp_path):
+    weights = tmp_path / "model.pth"
+    weights.write_bytes(b"weights")
+    tracker = Tracker(task_subtype="classification", total_steps=10, model_json={"task": "ppi", "label_classes": ["0", "1"],
+                      "conformers": 3}, sidecar={"tool": "dynamicsplm-finetune"}, save_path=weights)
+    model = FakeModel()
+    model.step = 4
+    tracker.on_info(model, {"valid_acc": 0.5, "valid_auroc": 0.5, "valid_loss": 0.7})
+    tracker.on_saved(model)
+    (record,) = [json.loads(line) for line in (run_dir / "checkpoints.jsonl").read_text().splitlines()]
+    folder = Path(record["path"]) if Path(record["path"]).is_absolute() else run_dir / record["path"]
+    assert (folder / "model.pth").read_bytes() == b"weights"
+    assert json.loads((folder / "model.json").read_text()) == {"task": "ppi", "label_classes": ["0", "1"], "conformers": 3}
+    assert json.loads((folder / "tamarind_sidecar.json").read_text())["conformers"] == 3
+    assert record["metrics"]["val/score"] == 0.5
+
+
+# ---------------------------------------------------------------- config.json agrees with the decorators
+def _decorator_kwargs(path, name):
+    tree = ast.parse((ROOT / path).read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Call) and getattr(dec.func, "attr", "") == name:
+                    out = {}
+                    for kw in dec.keywords:
+                        try:
+                            out[kw.arg] = ast.literal_eval(kw.value)
+                        except ValueError:  # holds a tm.Int(...) call
+                            out[kw.arg] = None
+                    return out
+    raise AssertionError(f"no @tm.{name} in {path}")
+
+
+def test_resources_in_config_json_match_the_decorators_and_the_platform_limits():
+    config = json.loads((ROOT / "config.json").read_text())
+    train = _decorator_kwargs("train.py", "training_run")
+    predictor = _decorator_kwargs("predictor.py", "predictor")
+    assert (config["gpuType"], config["memory"], config["cpu"]) == (train["gpu"], train["memory"], train["cpu"])
+    assert train["timeout_hours"] <= 24 and predictor["memory"] in {"8Gi", "12Gi", "24Gi", "32Gi", "48Gi", "64Gi", "90Gi"}
+    assert predictor["outputs"] == {"score": "number"}
+
+
+def test_predictor_inputs_avoid_the_names_the_platform_stamps_on_a_prediction_job():
+    inputs = _decorator_kwargs("predictor.py", "predictor")["inputs"]
+    assert not {i["name"] for i in inputs} & {"model", "modelId", "baseModel", "trainingJob", "task"}
+
+
+def test_conformer_files_input_became_a_zip_and_a3m_stays_a_list():
+    config = json.loads((ROOT / "config.json").read_text())
+    names = {i["name"]: i for i in config["inputs"]}
+    assert names["conformerZip"]["extension"] == ["zip"] and names["a3mFiles"]["list"] is True
+    assert "conformerFiles" not in names
+
+
+def test_vocab_is_read_lazily_not_at_import(tmp_path, monkeypatch):
+    vocab = tmp_path / "vocab.txt"
+    vocab.write_text("\n".join(["<cls>", "<pad>", "<eos>", "<unk>", "<mask>"] + [a + b for a in "AC" for b in "pa#"]))
+    monkeypatch.setattr(D, "SAPROT_WEIGHTS_PATH", str(tmp_path))
+    assert D.struct_vocab() == ["p", "a"]
+    assert np.array_equal(D.tokens_to_head_weights(["pa", "pp"]).shape, (2, 2))

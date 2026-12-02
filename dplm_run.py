@@ -1,0 +1,505 @@
+"""The dynamicsplm-finetune pipeline and its inference twin, ported from the built-in tool.
+
+Ported from tamarind-utils (pin 902329d6fde8543587ff656785029af3b68cfbf8):
+  run_scripts/run_dynamicsplm.py   finetune() 212-357 and inference() 375-489, _build_shp_map_for, _require_full_coverage,
+                                   _seq_row_map, _canon_label, _inference_k
+  get_inputs.py                    dynamicsplm_finetune() 40350-40467 (input checks), check_dynamicsplm_split_column
+  utils.py                         read_label_csv
+Left out on purpose (README, "Differences"): the epoch-checkpoint / resume machinery (md_checkpoints, last.ckpt), the
+PPI embedding export, and the worker-side download of another job's BioEmu output folder.
+
+Pipeline (training): CSV -> unique sequences -> per-sequence SHP tensors (from BioEmu conformers: uploaded ones, or BioEmu run
+inline from uploaded a3m files) -> train/valid/test LMDBs -> per-job YAML -> the vendored upstream trainer, run IN this process.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import dplm_data as D
+
+MAX_ZIP_BYTES = 40 * 1024 ** 3  # uncompressed, summed over members
+MAX_ZIP_MEMBERS = 200_000
+
+
+class InputError(ValueError):
+    """A problem with the user's input (the built-in raised TamarindInputError / ValueError for these)."""
+
+
+# --------------------------------------------------------------------------------------------- inputs
+
+def read_label_csv(path: str | os.PathLike[str], required: list[str]):
+    """utils.read_label_csv: tolerate a tab-delimited upload named .csv; fail with the columns found."""
+    import pandas as pd
+
+    parsed = {}
+    for sep in (",", "\t"):
+        try:
+            df = pd.read_csv(path, sep=sep)
+        except Exception:  # noqa: BLE001
+            continue
+        parsed[sep] = df
+        if all(c in df.columns for c in required):
+            return df
+    best = max(parsed.values(), key=lambda d: len(d.columns)) if parsed else None
+    found = ", ".join(str(c) for c in best.columns) if best is not None else "(unreadable)"
+    missing = [c for c in required if best is None or c not in best.columns]
+    raise InputError(
+        f"Input CSV is missing required column(s): {', '.join(missing)}. Columns found: {found}. "
+        "Make sure the column names match your settings and the file is comma- or tab-separated."
+    )
+
+
+def check_split_column(df, split_column: str) -> dict[str, int]:
+    """get_inputs.check_dynamicsplm_split_column"""
+    if split_column not in df.columns:
+        raise InputError(f"The split column '{split_column}' is not in the CSV. Columns found: "
+                         f"{', '.join(str(c) for c in df.columns)}.")
+    blank = df[split_column].isna() | (df[split_column].astype(str).str.strip() == "")
+    if blank.any():
+        raise InputError(f"The split column '{split_column}' has {int(blank.sum())} blank rows. "
+                         "Every row needs a train, val or test label.")
+    values = df[split_column].astype(str).str.strip().str.lower()
+    counts = values.value_counts().to_dict()
+    unknown = sorted(set(counts) - {"train", "val", "test"})
+    if unknown:
+        raise InputError(f"The split column '{split_column}' has values other than train, val and test: "
+                         f"{', '.join(unknown[:10])}.")
+    missing = [v for v in ("train", "val", "test") if counts.get(v, 0) == 0]
+    if missing:
+        raise InputError(f"The split column '{split_column}' needs at least one row in each of train, val and test. "
+                         f"Missing: {', '.join(missing)}. Found: {sorted(counts) or 'none'}.")
+    return {v: counts[v] for v in ("train", "val", "test")}
+
+
+@dataclass
+class TrainParams:
+    task: str                      # "ppi" | "property"
+    csv_path: Path
+    label_column: str
+    protein_a_column: str = ""
+    protein_b_column: str = ""
+    sequence_column: str = ""
+    split_column: str = ""
+    epochs: int = 20
+    learning_rate: float = 2.0e-5
+    conformers: int = 10
+    validation_split: float = 0.0
+    test_split: float = 0.0
+    class_weighting: str = "off"
+    conformer_zip: Path | None = None
+    a3m_files: list[Path] = field(default_factory=list)
+
+
+def prepare_training_frame(p: TrainParams):
+    """get_inputs.dynamicsplm_finetune: read, drop incomplete rows, rename to sequence_a/_b/sequence + label."""
+    if not p.split_column and p.test_split > 0 and p.validation_split <= 0:
+        raise InputError("Test Split needs a Validation Split above 0. Set Validation Split, or leave Test Split at 0.")
+    if p.task == "ppi":
+        required = [p.protein_a_column, p.protein_b_column, p.label_column]
+        df = read_label_csv(p.csv_path, required).dropna(subset=required)
+        df = df.rename(columns={p.protein_a_column: "sequence_a", p.protein_b_column: "sequence_b",
+                                p.label_column: "label"})
+        if p.split_column:
+            check_split_column(df, p.split_column)
+
+        def _norm_label(v):
+            try:
+                f = float(v)
+                return str(int(f)) if f == int(f) else str(f)
+            except (TypeError, ValueError):
+                return str(v).strip()
+
+        df["label"] = df["label"].map(_norm_label)
+        distinct = sorted(set(df["label"].tolist()))
+        if len(distinct) > 2:
+            raise InputError(
+                f"DynamicsPLM PPI finetune supports binary labels only (e.g. 0/1 = non-binder/binder), but the "
+                f"'{p.label_column}' column has {len(distinct)} distinct values: {distinct[:10]}. Reduce the label "
+                "column to two classes, or use the Sequence Property task for multi-class."
+            )
+    elif p.task == "property":
+        required = [p.sequence_column, p.label_column]
+        df = read_label_csv(p.csv_path, required).dropna(subset=required)
+        df = df.rename(columns={p.sequence_column: "sequence", p.label_column: "label"})
+        if p.split_column:
+            check_split_column(df, p.split_column)
+    else:
+        raise InputError(f"Unknown task mode for dynamicsplm-finetune: '{p.task}'. Expected 'ppi' or 'property'.")
+    return df.reset_index(drop=True)
+
+
+def extract_conformer_zip(zip_path: Path, dest: Path) -> list[Path]:
+    """Unpack an uploaded zip of BioEmu outputs and return the folders that hold batch_*.npz.
+
+    Replaces the built-in's `conformerFiles` (the S3 output folder of another job, which the worker fetched): the
+    user uploads one zip instead. Layouts accepted: one folder per BioEmu job, or all the batch_*.npz in one flat
+    folder (they are then grouped by the sequence each npz carries). Members that would land outside `dest` are refused.
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    total = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        members = zf.infolist()
+        if len(members) > MAX_ZIP_MEMBERS:
+            raise InputError(f"The conformer zip has {len(members)} members; the limit is {MAX_ZIP_MEMBERS}.")
+        root = dest.resolve()
+        for info in members:
+            total += info.file_size
+            if total > MAX_ZIP_BYTES:
+                raise InputError("The conformer zip is larger than 40 GiB uncompressed.")
+            target = (dest / info.filename).resolve()
+            if root != target and root not in target.parents:
+                raise InputError(f"The conformer zip holds a path outside the archive: {info.filename!r}")
+        for info in members:
+            if info.is_dir() or not Path(info.filename).name.startswith("batch_") or not info.filename.endswith(".npz"):
+                continue  # only the npz shards are read; everything else in the zip is ignored
+            zf.extract(info, dest)
+    npz = sorted(dest.glob("**/batch_*.npz"))
+    if not npz:
+        raise InputError("No BioEmu conformer outputs (batch_*.npz) in the zip. Zip the output folder of each BioEmu job.")
+    return group_npz_dirs(npz, dest)
+
+
+def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
+    """One folder per query sequence, for build_conformer_map (which reads the first npz of each folder).
+
+    A folder whose npz files all carry one sequence is used as it is (the built-in's layout). A folder that mixes
+    sequences (a flat zip) is split: each npz is linked into a per-sequence folder keyed by its own `sequence`.
+    """
+    import numpy as np
+
+    by_dir: dict[Path, list[Path]] = {}
+    for f in npz:
+        by_dir.setdefault(f.parent, []).append(f)
+    out: list[Path] = []
+    split_root = dest / "_by_sequence"
+    for folder, files in by_dir.items():
+        seqs: dict[str, list[Path]] = {}
+        for f in files:
+            try:
+                data = np.load(f, allow_pickle=False)  # untrusted upload: never unpickle
+                key = D._coerce_sequence_to_1letter(data["sequence"]).replace("-", "").upper() if "sequence" in data else ""
+            except Exception:  # noqa: BLE001
+                key = ""
+            seqs.setdefault(key, []).append(f)
+        if len(seqs) <= 1:
+            out.append(folder)
+            continue
+        for i, (key, group) in enumerate(sorted(seqs.items())):
+            target = split_root / f"{abs(hash(str(folder)))}_{i}"
+            target.mkdir(parents=True, exist_ok=True)
+            for f in group:
+                shutil.copy2(f, target / f.name)
+            out.append(target)
+    return out
+
+
+def stage_a3m(paths: list[Path], dest: Path) -> Path:
+    """get_inputs._download_dynamicsplm_a3ms: one per-index subfolder each (basenames may collide)."""
+    for i, path in enumerate(paths):
+        folder = dest / str(i)
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, folder / path.name)
+    return dest
+
+
+# --------------------------------------------------------------------------------------------- SHP maps
+
+def seq_row_map(df, seq_cols) -> dict[str, str]:
+    loc: dict[str, str] = {}
+    for col in seq_cols:
+        for i, seq in enumerate(df[col].tolist()):
+            if isinstance(seq, str) and seq not in loc:
+                loc[seq] = f"row {i + 1}"
+    return loc
+
+
+def require_full_coverage(shp_map: dict, unique_seqs: list[str], locations: dict[str, str] | None) -> None:
+    missing = [s for s in unique_seqs if s not in shp_map]
+    if not missing:
+        return
+    locations = locations or {}
+    lines = [f"  - {locations.get(s) or f'sequence starting {s[:12]}...'} ({len(s)} residues)" for s in missing[:10]]
+    more = f"\n  (and {len(missing) - 10} more)" if len(missing) > 10 else ""
+    raise ValueError(
+        f"{len(missing)} of {len(unique_seqs)} sequence(s) produced no usable conformers (BioEmu/foldseek yielded no "
+        "valid structure frames), so they have no dynamics features. Re-run the BioEmu conformer job for these, or "
+        "remove the rows that use them:\n" + "\n".join(lines) + more
+    )
+
+
+def build_shp_map_for(unique_seqs: list[str], k_conformers: int, label: str, work: Path, *,
+                      conformer_dirs: list[Path] | None, a3m_dir: Path | None,
+                      locations: dict[str, str] | None = None) -> dict[str, dict]:
+    """Precomputed conformers take precedence over inline BioEmu (run_dynamicsplm._build_shp_map_for)."""
+    shp_work = work / "bioemu_work"
+    if conformer_dirs:
+        conformer_map = D.build_conformer_map(unique_seqs, conformer_dirs, locations=locations)
+        print(f"[{label}] Precomputed-conformer mode: {len(conformer_dirs)} bioemu outputs for {len(unique_seqs)} "
+              f"unique sequences (K={k_conformers})", flush=True)
+        return D.build_shp_map(unique_seqs, num_samples=k_conformers, work_root=shp_work, conformer_map=conformer_map)
+    a3m_paths = sorted(a3m_dir.glob("**/*.a3m")) if a3m_dir and a3m_dir.exists() else []
+    if not a3m_paths:
+        raise InputError(
+            "Provide either precomputed BioEmu conformers (a zip of BioEmu job outputs, recommended for large "
+            "datasets) or precomputed MSAs (one a3m file per unique sequence). Neither was supplied; the run has no "
+            "network, so BioEmu cannot fetch an MSA itself."
+        )
+    msa_map = D.build_msa_map(unique_seqs, a3m_paths, locations=locations)
+    print(f"[{label}] Inline BioEmu pre-pass for {len(unique_seqs)} unique sequences (K={k_conformers}, "
+          f"a3m_files={len(a3m_paths)})", flush=True)
+    return D.build_shp_map(unique_seqs, num_samples=k_conformers, work_root=shp_work, msa_map=msa_map)
+
+
+# --------------------------------------------------------------------------------------------- the trainer, in this process
+
+def _load_training_module():
+    """The vendored upstream scripts/training.py, imported by path (its top-level imports need the vendored root on sys.path)."""
+    import importlib.util
+
+    root = D.DYNAMICSPLM_DIR
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    spec = importlib.util.spec_from_file_location("dplm_upstream_training", Path(root) / "scripts" / "training.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_trainer(yaml_path: Path) -> None:
+    """upstream scripts/training.py main(): seed, environment, then run(config) (fit, reload the saved model, test)."""
+    import yaml
+    from easydict import EasyDict
+
+    training = _load_training_module()
+    with open(yaml_path, encoding="utf-8") as r:
+        config = EasyDict(yaml.safe_load(r))
+    if config.setting.seed:
+        print("Found seed:", config.setting.seed)
+        training.setup_seed(config.setting.seed)
+    for k, v in config.setting.os_environ.items():
+        if v is not None and k not in os.environ:
+            os.environ[k] = str(v)
+        elif k in os.environ:
+            config.setting.os_environ[k] = os.environ[k]
+    if config.setting.os_environ.NODE_RANK != 0:
+        config.Trainer.logger = False
+    training.run(config)
+
+
+# --------------------------------------------------------------------------------------------- finetune
+
+def finetune(p: TrainParams, work: Path, out: Path, *, log_datasets=None, install_tracking=None) -> dict[str, Any]:
+    """run_dynamicsplm.finetune(), minus the resume machinery. Returns what the caller needs to finish reporting."""
+    out.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    df = prepare_training_frame(p)
+    input_csv = work / "input.csv"
+    df.to_csv(input_csv, index=False)
+
+    if p.task == "ppi":
+        unique_seqs = list(dict.fromkeys(df["sequence_a"].tolist() + df["sequence_b"].tolist()))
+        key = ["sequence_a", "sequence_b"]
+    else:
+        unique_seqs = list(dict.fromkeys(df["sequence"].tolist()))
+        key = "sequence"
+    locations = seq_row_map(df, ["sequence_a", "sequence_b"] if p.task == "ppi" else ["sequence"])
+
+    conformer_dirs = extract_conformer_zip(p.conformer_zip, work / "conformers") if p.conformer_zip else None
+    a3m_dir = stage_a3m(p.a3m_files, work / "msas") if p.a3m_files and not conformer_dirs else None
+    shp_map = build_shp_map_for(unique_seqs, p.conformers, "dynamicsplm-finetune", work,
+                                conformer_dirs=conformer_dirs, a3m_dir=a3m_dir, locations=locations)
+    print(f"[dynamicsplm-finetune] SHP tensors generated for {len(shp_map)}/{len(unique_seqs)} sequences", flush=True)
+    require_full_coverage(shp_map, unique_seqs, locations)
+    for scratch in (work / "conformers", work / "msas"):
+        shutil.rmtree(scratch, ignore_errors=True)  # the SHP maps replace them
+
+    if p.task == "ppi":
+        num_labels, task_subtype = 2, "classification"
+        _, classes = D.detect_label_schema(df["label"])
+        classes = classes or ["0", "1"]
+
+        def write_lmdb(d, path):
+            D.write_ppi_lmdb(d, path, shp_map=shp_map, label_classes=classes)
+    else:
+        task_subtype, classes = D.detect_label_schema(df["label"])
+        num_labels = len(classes) if classes else None
+
+        def write_lmdb(d, path):
+            D.write_property_lmdb(d, path, task_subtype=task_subtype, shp_map=shp_map, label_classes=classes)
+
+    if p.split_column:
+        train_df, valid_df, test_df = D.column_split(df, p.split_column)
+    else:
+        train_df, valid_df, test_df = D.stratified_split(df, p.validation_split, task_subtype, test_frac=p.test_split)
+    held_out = test_df is not df  # stratified_split returns the same object when the split is off
+
+    train_lmdb, valid_lmdb, test_lmdb = work / "train.lmdb", work / "valid.lmdb", work / "test.lmdb"
+    write_lmdb(train_df, str(train_lmdb))
+    if held_out:
+        write_lmdb(valid_df, str(valid_lmdb))
+        write_lmdb(test_df, str(test_lmdb))
+        print(f"[dynamicsplm-finetune] {p.task} split: train={len(train_df)} valid={len(valid_df)} test={len(test_df)} "
+              f"(validationSplit={p.validation_split}, classes={classes})", flush=True)
+    else:
+        shutil.copytree(train_lmdb, valid_lmdb, dirs_exist_ok=True)  # legacy default: train == valid == test
+        shutil.copytree(train_lmdb, test_lmdb, dirs_exist_ok=True)
+        print(f"[dynamicsplm-finetune] {p.task}: {len(df)} rows, no holdout split (validationSplit=0, classes={classes})",
+              flush=True)
+    if log_datasets is not None:
+        log_datasets(train_df, valid_df, test_df, key, held_out)
+
+    os.environ.pop("TAMARIND_SAMPLER_WEIGHTS_FILE", None)
+    if p.class_weighting == "balanced":
+        weights = D.compute_class_weights(train_df, classes, task_subtype)
+        if weights:
+            sample_weights = D.compute_sample_weights(train_df, classes, weights)
+            weights_file = work / "sampler_weights.json"
+            weights_file.write_text(json.dumps(sample_weights))
+            os.environ["TAMARIND_SAMPLER_WEIGHTS_FILE"] = str(weights_file)
+            print(f"[dynamicsplm-finetune] Class weighting balanced via WeightedRandomSampler: class weights="
+                  f"{dict(zip(classes, weights))}, {len(sample_weights)} train samples", flush=True)
+        else:
+            print("[dynamicsplm-finetune] Class weighting requested but not applicable (regression, or a class has "
+                  "zero support) - training unweighted", flush=True)
+
+    yaml_path = work / "training_config.yaml"
+    D.emit_training_yaml(task=p.task, out_path=yaml_path, train_lmdb=train_lmdb, valid_lmdb=valid_lmdb,
+                         test_lmdb=test_lmdb, epochs=p.epochs, learning_rate=p.learning_rate, out_dir=out,
+                         num_labels=num_labels)
+    model_json = {"task": p.task}
+    if classes is not None:
+        model_json["label_classes"] = classes
+    model_json["conformers"] = p.conformers
+    if install_tracking is not None:
+        install_tracking({"task_subtype": task_subtype, "classes": classes, "model_json": model_json,
+                          "n_train": len(train_df), "held_out": held_out, "save_path": out / "model.pth"})
+    print(f"[dynamicsplm-finetune] Invoking upstream training: task={p.task}, epochs={p.epochs}, lr={p.learning_rate}",
+          flush=True)
+    run_trainer(yaml_path)
+
+    D.write_metadata(out, task=p.task, label_classes=classes, conformers=p.conformers)
+    return {"task_subtype": task_subtype, "classes": classes, "held_out": held_out, "model_json": model_json,
+            "predictions": out / "test_predictions.csv"}
+
+
+# --------------------------------------------------------------------------------------------- inference
+
+def canon_label(v) -> str:
+    """run_dynamicsplm._canon_label"""
+    s = str(v).strip()
+    try:
+        f = float(s)
+        if f.is_integer():
+            return str(int(f))
+    except (TypeError, ValueError):
+        pass
+    return s
+
+
+def inference_k(metadata: dict, override: str | None) -> int:
+    """run_dynamicsplm._inference_k: the training K unless the user set one."""
+    trained_k = int(metadata.get("conformers") or 10)
+    k = int(float(override)) if override else trained_k
+    if k < 1:
+        raise ValueError(f"Conformers per Protein must be at least 1, got {override}")
+    if k != trained_k:
+        print(f"[dynamicsplm-inference] Using K={k} conformers per protein (model was trained with K={trained_k})", flush=True)
+    return k
+
+
+def read_prediction_rows(tsv: Path, task: str, classes: list[str] | None) -> list[dict[str, Any]]:
+    """The built-in's headerless test_predictions.csv, with the columns it implicitly had named.
+
+    ppi            name_1 name_2 prob_0 prob_1 label
+    classification name prob_0 .. prob_{k-1} label
+    regression     name protein_type prediction label
+    Every row also carries `score`: the positive-class probability (ppi), the probability of the predicted class
+    (classification) or the predicted value (regression), and `predicted_class` for the classifiers.
+    """
+    import pandas as pd
+
+    df = pd.read_csv(tsv, sep="\t", header=None)
+    rows: list[dict[str, Any]] = []
+    for _, r in df.iterrows():
+        v = r.tolist()
+        if task == "ppi":
+            probs = [float(x) for x in v[2:-1]]
+            row = {"name_1": v[0], "name_2": v[1], **{f"prob_{i}": p for i, p in enumerate(probs)}, "label": v[-1]}
+            row["score"] = probs[1] if len(probs) > 1 else probs[0]
+        elif len(v) == 4 and classes is None:
+            row = {"name": v[0], "protein_type": v[1], "prediction": float(v[2]), "label": v[3], "score": float(v[2])}
+        else:
+            probs = [float(x) for x in v[1:-1]]
+            row = {"name": v[0], **{f"prob_{i}": p for i, p in enumerate(probs)}, "label": v[-1], "score": max(probs)}
+        if classes and task != "regression":
+            probs = [row[f"prob_{i}"] for i in range(len(classes)) if f"prob_{i}" in row]
+            if probs:
+                row["predicted_class"] = classes[max(range(len(probs)), key=probs.__getitem__)]
+        rows.append(row)
+    return rows
+
+
+def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conformers: int,
+                  conformer_dirs: list[Path] | None, a3m_dir: Path | None, label_column: str = "") -> tuple[list[dict], dict]:
+    """run_dynamicsplm.inference(): conformers for the QUERY sequences, an LMDB, then the upstream trainer at 0 epochs.
+
+    `df` already has sequence_a/sequence_b (ppi) or sequence (property) columns. Returns (prediction rows, info)."""
+    work.mkdir(parents=True, exist_ok=True)
+    out = work / "out"
+    out.mkdir(exist_ok=True)
+    task = metadata["task"]
+    classes = metadata.get("label_classes")
+
+    has_true_labels = False
+    if label_column and label_column in df.columns and classes:
+        canon_to_class = {canon_label(c): c for c in classes}
+        provided = df[label_column].map(canon_label)
+        if set(provided).issubset(canon_to_class):
+            df = df.rename(columns={label_column: "label"})
+            df["label"] = provided.map(canon_to_class)
+            has_true_labels = True
+        else:
+            print(f"[dynamicsplm-inference] labelColumn '{label_column}' outside the model's classes {classes}; "
+                  "reporting predictions only.", flush=True)
+            if label_column == "label" and "label" in df.columns:
+                df = df.drop(columns=["label"])
+
+    if task == "ppi":
+        unique_seqs = list(dict.fromkeys(df["sequence_a"].tolist() + df["sequence_b"].tolist()))
+    else:
+        unique_seqs = list(dict.fromkeys(df["sequence"].tolist()))
+    locations = seq_row_map(df, ["sequence_a", "sequence_b"] if task == "ppi" else ["sequence"])
+    shp_map = build_shp_map_for(unique_seqs, k_conformers, "dynamicsplm-inference", work,
+                                conformer_dirs=conformer_dirs, a3m_dir=a3m_dir, locations=locations)
+    require_full_coverage(shp_map, unique_seqs, locations)
+
+    lmdb_path = work / "inference.lmdb"
+    if "label" not in df.columns:
+        df = df.assign(label=0)  # placeholder; inference ignores labels
+    if task == "ppi":
+        D.write_ppi_lmdb(df, str(lmdb_path), shp_map=shp_map, label_classes=classes)
+    else:
+        D.write_property_lmdb(df, str(lmdb_path), task_subtype="classification" if classes else "regression",
+                              shp_map=shp_map, label_classes=classes)
+
+    yaml_path = work / "inference_config.yaml"
+    D.emit_training_yaml(task=task, out_path=yaml_path, train_lmdb=lmdb_path, valid_lmdb=lmdb_path, epochs=0,
+                         learning_rate=2.0e-5, out_dir=out, num_labels=len(classes or []) or None)
+    # The trainer loads from save_path: point it at the registered weights (read-only; a 0-epoch run never saves).
+    import yaml
+    config = yaml.safe_load(yaml_path.read_text())
+    config["model"]["save_path"] = str(model_pth)
+    yaml_path.write_text(yaml.safe_dump(config))
+    run_trainer(yaml_path)
+
+    tsv = out / "test_predictions.csv"
+    rows = read_prediction_rows(tsv, task, classes)
+    return rows, {"has_true_labels": has_true_labels, "predictions_tsv": tsv}
