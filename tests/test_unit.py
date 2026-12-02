@@ -174,6 +174,22 @@ def test_training_frame_checks(tmp_path):
         dplm_run.prepare_training_frame(dplm_run.TrainParams(**{**p.__dict__, "test_split": 0.1}))
     with pytest.raises(dplm_run.InputError, match="missing required column"):
         dplm_run.prepare_training_frame(dplm_run.TrainParams(**{**p.__dict__, "label_column": "nope"}))
+    # a one-class label column is refused up front (PPI: one distinct value; property: one class, e.g. every label the same integer)
+    one_class_ppi = tmp_path / "one_class_ppi.csv"
+    one_class_ppi.write_text("a,b,y\n" + "\n".join("AAAA,CCCC,1" for _ in range(8)) + "\n")
+    with pytest.raises(dplm_run.InputError, match="only one distinct value"):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(
+            task="ppi", csv_path=one_class_ppi, label_column="y", protein_a_column="a", protein_b_column="b"))
+    one_class_prop = tmp_path / "one_class_prop.csv"
+    one_class_prop.write_text("s,y\n" + "\n".join("AAAA,3" for _ in range(8)) + "\n")
+    with pytest.raises(dplm_run.InputError, match="only one distinct value"):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(
+            task="property", csv_path=one_class_prop, label_column="y", sequence_column="s"))
+    # a constant NON-integer label is regression, not one class: still accepted
+    constant_regression = tmp_path / "constant_regression.csv"
+    constant_regression.write_text("s,y\n" + "\n".join("AAAA,0.5" for _ in range(8)) + "\n")
+    assert len(dplm_run.prepare_training_frame(dplm_run.TrainParams(
+        task="property", csv_path=constant_regression, label_column="y", sequence_column="s"))) == 8
 
 
 # ---------------------------------------------------------------- the reporting shim, with a fake model

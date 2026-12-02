@@ -98,6 +98,16 @@ class TrainParams:
     a3m_files: list[Path] = field(default_factory=list)
 
 
+def require_two_classes(values, label_column: str) -> None:
+    """A classifier needs at least two distinct labels. With one, a property model gets a single output and fails after the
+    conformer pre-pass, and a PPI model trains on a one-class set (a lone label "1" would be encoded as class 0)."""
+    if len(values) < 2:
+        raise InputError(
+            f"The label column '{label_column}' has only one distinct value ({list(values)}); classification needs at least "
+            "two classes. Check the column choice, or add rows of the other class."
+        )
+
+
 def prepare_training_frame(p: TrainParams):
     """get_inputs.dynamicsplm_finetune: read, drop incomplete rows, rename to sequence_a/_b/sequence + label."""
     if not p.split_column and p.test_split > 0 and p.validation_split <= 0:
@@ -119,6 +129,7 @@ def prepare_training_frame(p: TrainParams):
 
         df["label"] = df["label"].map(_norm_label)
         distinct = sorted(set(df["label"].tolist()))
+        require_two_classes(distinct, p.label_column)
         if len(distinct) > 2:
             raise InputError(
                 f"DynamicsPLM PPI finetune supports binary labels only (e.g. 0/1 = non-binder/binder), but the "
@@ -129,6 +140,9 @@ def prepare_training_frame(p: TrainParams):
         required = [p.sequence_column, p.label_column]
         df = read_label_csv(p.csv_path, required).dropna(subset=required)
         df = df.rename(columns={p.sequence_column: "sequence", p.label_column: "label"})
+        kind, classes = D.detect_label_schema(df["label"])
+        if kind == "classification":
+            require_two_classes(classes, p.label_column)
         if p.split_column:
             check_split_column(df, p.split_column)
     else:

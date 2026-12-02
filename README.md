@@ -112,14 +112,17 @@ Models trained by this tool only.
 - **No PPI embedding export.** The built-in wrote `dynamicsplm_per_protein_embeddings.npz` and
   `dynamicsplm_per_pair_embeddings.npz` after a PPI run; they are not part of the model and are not ported.
 - **The `task` input is called `taskType`.** A custom tool that serves its models cannot have a setting named `task` (nor `model`, `modelId`, `baseModel` or `trainingJob`): the platform reads a submit that sets one as attaching a finetuned model. Same dropdown, same options.
+- **A label column with a single class is refused up front** (before any conformer work), instead of failing after the conformer
+  pre-pass (property) or training on a one-class set (PPI).
 - Inputs: a CSV file input plus text inputs for the column names (custom tools have no column picker). `conformerFiles`
   became `conformerZip` (above).
 - Images: public base, SaProt-650M and BioEmu weights baked at pinned revisions, foldseek pinned to release 10-941cd33 (the
   latest release when the built-in image was built; the built-in downloaded "latest"). The trainer runs in this process
   instead of a subprocess.
 
-Known upstream behaviour kept: constant learning rate, batch size 1, a checkpoint rule on validation accuracy, regression
-trained with fp16 and only `MeanSquaredError` as a training-time metric, one validation set that picks the model.
+Known upstream behaviour kept: the optimizer is built before the structure-embedding layer replaces the word embeddings, so that
+layer's table (`SHPEmbeddingLayer`, initialised from SaProt's embeddings) is never updated by training; constant learning
+rate, batch size 1, a checkpoint rule on validation accuracy, regression trained with fp16 and only `MeanSquaredError` as a training-time metric, one validation set that picks the model.
 
 ## Upstream and licences
 
