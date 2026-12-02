@@ -5,7 +5,7 @@
   "memory": "24Gi",
   "cpu": 3,
   "inputs": [
-    {"name": "task", "type": "dropdown", "required": true, "options": ["ppi", "property"], "default": "ppi",
+    {"name": "taskType", "type": "dropdown", "required": true, "options": ["ppi", "property"], "default": "ppi",
      "displayName": "Task Mode",
      "descr": "ppi: pairs of proteins with a binary label (columns: protein A, protein B, label). property: one sequence with a numeric (regression) or categorical (classification) label."},
     {"name": "csvFile", "type": "file", "extension": ["csv"], "required": true,

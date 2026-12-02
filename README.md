@@ -10,7 +10,7 @@ that matter most are first: **how the BioEmu conformers are supplied**, and **th
 ## What it trains
 
 [DynamicsPLM](https://github.com/kalifadan/DynamicsPLM) fine-tunes SaProt-650M with a structure embedding that is weighted by
-the 3Di structure-token distribution of K BioEmu conformers per protein. Two tasks (`task` input):
+the 3Di structure-token distribution of K BioEmu conformers per protein. Two tasks (`taskType` input):
 
 - `ppi`: two protein columns and a binary label (any two label values, e.g. 0/1 or no/yes).
 - `property`: one sequence column and a label. A float label (or an integer label with more than 20 distinct values) is
@@ -26,7 +26,7 @@ p0,MKTAYIAKQRQISFVKSHFSRQ,MNIFEMLRIDEGLRLKIYKDTE,1
 p1,MNIFEMLRIDEGLRLKIYKDTE,GSHMLEDPVDAFKTHRLQEEVY,0
 ```
 
-(`task` = `ppi`, `proteinAColumn` = `protein_a`, `proteinBColumn` = `protein_b`, `labelColumn` = `interacts`). Sequence
+(`taskType` = `ppi`, `proteinAColumn` = `protein_a`, `proteinBColumn` = `protein_b`, `labelColumn` = `interacts`). Sequence
 property: `sequenceColumn` and `labelColumn`. An optional `splitColumn` holds `train`, `val` or `test` per row (each needs at
 least one row) and overrides the two split fractions.
 
@@ -47,7 +47,7 @@ If both are given the zip is used.
 
 | Setting | Kind | Default | Meaning |
 |---|---|---|---|
-| `task` | input (dropdown) | `ppi` | `ppi` or `property` |
+| `taskType` | input (dropdown) | `ppi` | `ppi` or `property` |
 | `csvFile`, `labelColumn`, `proteinAColumn`, `proteinBColumn`, `sequenceColumn`, `splitColumn` | inputs | | see above |
 | `conformerZip`, `a3mFiles` | inputs (files) | | see above |
 | `epochs` | hyperparameter (int, 1 to 20) | 20 | training epochs |
@@ -111,6 +111,7 @@ Models trained by this tool only.
   the built-in wrote when `labelColumn` matched is not produced.
 - **No PPI embedding export.** The built-in wrote `dynamicsplm_per_protein_embeddings.npz` and
   `dynamicsplm_per_pair_embeddings.npz` after a PPI run; they are not part of the model and are not ported.
+- **The `task` input is called `taskType`.** A custom tool that serves its models cannot have a setting named `task` (nor `model`, `modelId`, `baseModel` or `trainingJob`): the platform reads a submit that sets one as attaching a finetuned model. Same dropdown, same options.
 - Inputs: a CSV file input plus text inputs for the column names (custom tools have no column picker). `conformerFiles`
   became `conformerZip` (above).
 - Images: public base, SaProt-650M and BioEmu weights baked at pinned revisions, foldseek pinned to release 10-941cd33 (the

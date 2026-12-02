@@ -64,7 +64,7 @@ def _conformance(run_dir, *extra):
 
 def test_ppi_train_then_predict(tmp_path):
     csv_path, zip_path = make_ppi_fixture(tmp_path)
-    env = _env(tmp_path, task="ppi", csvFile=str(csv_path), labelColumn="interacts", proteinAColumn="protein_a",
+    env = _env(tmp_path, taskType="ppi", csvFile=str(csv_path), labelColumn="interacts", proteinAColumn="protein_a",
                proteinBColumn="protein_b", conformerZip=str(zip_path))
     trained = subprocess.run(RUN_TRAIN, capture_output=True, text=True, cwd=ROOT, env=env, check=False)
     (tmp_path / "train.log").write_text(trained.stdout + trained.stderr)
@@ -103,7 +103,7 @@ def test_ppi_train_then_predict(tmp_path):
 
 def test_regression_registers_metrics(tmp_path):
     csv_path, zip_path = make_property_fixture(tmp_path, rows=14, regression=True)
-    env = _env(tmp_path, task="property", csvFile=str(csv_path), labelColumn="value", sequenceColumn="sequence",
+    env = _env(tmp_path, taskType="property", csvFile=str(csv_path), labelColumn="value", sequenceColumn="sequence",
                conformerZip=str(zip_path), epochs="3")
     trained = subprocess.run(RUN_TRAIN, capture_output=True, text=True, cwd=ROOT, env=env, check=False)
     assert trained.returncode == 0, (trained.stdout + trained.stderr)[-4000:]

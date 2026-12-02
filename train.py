@@ -53,7 +53,7 @@ def main():
         raise FileNotFoundError("no training CSV: the csvFile input was not supplied")
     zips = resolve_file("conformerZip", extensions=("zip",))
     params = dplm_run.TrainParams(
-        task=get_text("task", default="ppi"),
+        task=get_text("taskType", default="ppi"),
         csv_path=csv_path,
         label_column=get_text("labelColumn"),
         protein_a_column=get_text("proteinAColumn"),
