@@ -2,6 +2,8 @@
 the zip guard, the reporting shim, and config.json vs the decorators."""
 
 import ast
+import dataclasses
+import itertools
 import json
 import zipfile
 from pathlib import Path
@@ -343,50 +345,76 @@ def _csv_with_extra_column(path, columns, extra, position, n=12):
     return path
 
 
-def _matrix_cases():
-    """Every way the user's own label column header, a header the port reads, and an unselected column can meet:
-    the label column is called something neutral or one of the names the port reads (including `label` itself), and
-    another, unselected column may carry any of the remaining names the port reads."""
+NEUTRAL = {"sequence_a": "pa", "sequence_b": "pb", "sequence": "sq", "label": "y", "split": "fold"}
+FIELD_OF = {canonical: field for field, (canonical, _) in dplm_run.COLUMN_FIELDS.items()}
+ROW_DATA = {  # what each chosen column holds, so a mix-up between any two of them is visible
+    "sequence_a": lambda i: "AAAA", "sequence_b": lambda i: "CCCC", "sequence": lambda i: "DDDD",
+    "split": lambda i: ["train", "train", "val", "test"][i % 4],
+}
+
+
+def _matrix_cases(task, roles):
+    """EVERY way the headers the user chose for `roles` (each a form field that names a CSV column) can meet the names the
+    port reads: each chosen column is called its own neutral name or any canonical name of the task (all injective choices,
+    swaps included), and one more, unselected column may be called any canonical name no chosen column uses (or there is none)."""
+    canonical = TASK_ROLES[task]
     cases = []
-    for task, names in (("ppi", ["sequence_a", "sequence_b", "label"]), ("property", ["sequence", "label"])):
-        for label_header in ["y", *names]:
-            for extra in [None, *[n for n in names if n != label_header]]:
-                for order in ("proteins first", "label first"):
-                    cases.append((task, label_header, extra, order))
+    for headers in itertools.product(*[[NEUTRAL[r], *canonical] for r in roles]):
+        if len(set(headers)) < len(headers):
+            continue
+        for extra in [None, *[c for c in roles if c not in headers]]:  # only the names this rename reads are set aside
+            cases.append(pytest.param(task, dict(zip(roles, headers)), extra, id=f"{task}-{'/'.join(headers)}-{extra}"))
     return cases
 
 
-def _matrix_csv(path, task, label_header, extra, order, n=12):
-    proteins = {"pa": lambda i: "AAAA", "pb": lambda i: "CCCC"} if task == "ppi" else {"sq": lambda i: "DDDD"}
-    label = {label_header: (lambda i: i % 2) if task == "ppi" else (lambda i: 0.5 + i)}
-    columns = {**proteins, **label} if order == "proteins first" else {**label, **proteins}
+TASK_ROLES = {"ppi": ["sequence_a", "sequence_b", "label", "split"], "property": ["sequence", "label", "split"]}
+
+
+def _matrix_csv(path, task, headers, extra, n=12):
+    columns = {}
+    for role, header in headers.items():
+        if role == "label":
+            columns[header] = (lambda i: i % 2) if task == "ppi" else (lambda i: 0.5 + i)
+        else:
+            columns[header] = ROW_DATA[role]
     if extra:
         columns[extra] = lambda i: f"x{i}"
     path.write_text("\n".join([",".join(columns)] + [",".join(str(f(i)) for f in columns.values()) for i in range(n)]) + "\n")
     return path
 
 
-def _expected_frame(task, df, extra, n=12):
-    if task == "ppi":
-        assert set(df["sequence_a"]) == {"AAAA"} and set(df["sequence_b"]) == {"CCCC"}
-    else:
-        assert set(df["sequence"]) == {"DDDD"}
+def _expected_frame(df, headers, extra, n=12):
+    for role in headers:
+        if role in ROW_DATA:
+            assert [df[role].iloc[i] for i in range(n)] == [ROW_DATA[role](i) for i in range(n)], role
     assert len(set(df.columns)) == len(df.columns)  # never two columns of one name
     if extra:
         assert list(df[f"{extra}.1"]) == [f"x{i}" for i in range(n)]  # set aside, carried, never read as data
 
 
-@pytest.mark.parametrize("task,label_header,extra,order", _matrix_cases())
-def test_every_selected_column_wins_and_every_unselected_collision_is_set_aside_in_training(
-        tmp_path, task, label_header, extra, order):
-    csv = _matrix_csv(tmp_path / "t.csv", task, label_header, extra, order)
-    if task == "ppi":
-        p = dplm_run.TrainParams(task="ppi", csv_path=csv, label_column=label_header, protein_a_column="pa", protein_b_column="pb")
-    else:
-        p = dplm_run.TrainParams(task="property", csv_path=csv, label_column=label_header, sequence_column="sq")
+def test_every_form_field_that_names_a_csv_column_is_in_the_one_list():
+    # the list the renames are fed from must be the form's columns, and the matrix below covers every entry of it
+    config_inputs = json.loads((ROOT / "config.json").read_text())["inputs"]
+    assert {i["name"] for i in config_inputs if i["name"].endswith("Column")} == set(dplm_run.COLUMN_FIELDS)
+    predictor_inputs = _decorator_kwargs("predictor.py", "predictor")["inputs"]
+    assert {i["name"] for i in predictor_inputs if i["name"].endswith("Column")} == set(dplm_run.PREDICT_COLUMN_FIELDS)
+    params = {f.name for f in dataclasses.fields(dplm_run.TrainParams)}
+    assert {attr for _, attr in dplm_run.COLUMN_FIELDS.values()} <= params
+    assert {c for c, _ in dplm_run.COLUMN_FIELDS.values()} == set().union(*TASK_ROLES.values())
+    assert {tuple(v) for v in dplm_run.TASK_COLUMNS.values()} == {tuple(v) for v in TASK_ROLES.values()}
+
+
+@pytest.mark.parametrize("task,headers,extra",
+                         _matrix_cases("ppi", TASK_ROLES["ppi"]) + _matrix_cases("property", TASK_ROLES["property"]))
+def test_every_chosen_column_wins_and_every_unselected_collision_is_set_aside_in_training(tmp_path, task, headers, extra):
+    csv = _matrix_csv(tmp_path / "t.csv", task, headers, extra)
+    p = dplm_run.TrainParams(task=task, csv_path=csv, **{
+        dplm_run.COLUMN_FIELDS[FIELD_OF[role]][1]: header for role, header in headers.items()})
     df = dplm_run.prepare_training_frame(p)
-    _expected_frame(task, df, extra)
+    _expected_frame(df, headers, extra)
     assert set(df["label"]) == ({"0", "1"} if task == "ppi" else {0.5 + i for i in range(12)})
+    train, valid, test = dplm_run.split_training_frame(p, df, "classification" if task == "ppi" else "regression")
+    assert (len(train), len(valid), len(test)) == (6, 3, 3) and "split" not in train.columns  # the split column was the user's
 
 
 def _run_predictor(tmp_path, monkeypatch, task, csv, columns, classes=None):
@@ -422,23 +450,26 @@ def _run_predictor(tmp_path, monkeypatch, task, csv, columns, classes=None):
     return model.predict({"csvFile": str(csv), **columns}), seen["df"]
 
 
-@pytest.mark.parametrize("task,label_header,extra,order", _matrix_cases())
-def test_every_selected_column_wins_and_every_unselected_collision_is_set_aside_in_a_query(
-        tmp_path, monkeypatch, task, label_header, extra, order):
-    # the true labels must reach the output whatever the label column is called (a label column called `sequence` used to
-    # be set aside while the protein column took its name, and the protein sequences were then read as the labels)
-    csv = _matrix_csv(tmp_path / "q.csv", task, label_header, extra, order)
+@pytest.mark.parametrize("task,headers,extra",
+                         _matrix_cases("ppi", ["sequence_a", "sequence_b", "label"])
+                         + _matrix_cases("property", ["sequence", "label"]))
+def test_every_chosen_column_wins_and_every_unselected_collision_is_set_aside_in_a_query(
+        tmp_path, monkeypatch, task, headers, extra):
+    # the predictor declares every column field but the split column (dplm_run.PREDICT_COLUMN_FIELDS). The true labels must
+    # reach the output whatever the label column is called (a label column called `sequence` used to be set aside while the
+    # protein column took its name, and the protein sequences were then read as the labels)
+    assert {FIELD_OF[r] for r in headers} <= set(dplm_run.PREDICT_COLUMN_FIELDS)
+    csv = _matrix_csv(tmp_path / "q.csv", task, headers, extra)
+    columns = {FIELD_OF[role]: header for role, header in headers.items()}
     if task == "ppi":
-        columns = {"proteinAColumn": "pa", "proteinBColumn": "pb", "labelColumn": label_header}
         rows, df = _run_predictor(tmp_path, monkeypatch, task, csv, columns, classes=["0", "1"])
         assert [str(v) for v in df["label"]] == [str(i % 2) for i in range(12)]  # what the writer encodes as the truth
         assert {r["sequence_a"] for r in rows} == {"AAAA"} and {r["sequence_b"] for r in rows} == {"CCCC"}
     else:
-        columns = {"sequenceColumn": "sq", "labelColumn": label_header}
         rows, df = _run_predictor(tmp_path, monkeypatch, task, csv, columns)
         assert [r["label"] for r in rows] == [0.5 + i for i in range(12)]  # regression labels are carried exactly
         assert list(df["label"]) == [0.5 + i for i in range(12)] and {r["sequence"] for r in rows} == {"DDDD"}
-    _expected_frame(task, df, extra)
+    _expected_frame(df, {r: h for r, h in headers.items() if r != "split"}, extra)
 
 
 def test_a_label_column_that_is_also_the_protein_column_gives_predictions_without_labels(tmp_path, monkeypatch):

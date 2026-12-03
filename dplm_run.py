@@ -57,6 +57,30 @@ def read_label_csv(path: str | os.PathLike[str], required: list[str]):
     )
 
 
+# THE list of every form field that names a column of the user's CSV: field name -> (the canonical name the rest of the port
+# reads the column under, the TrainParams attribute that holds it). Everything that renames or looks up a user-chosen
+# column is fed from it (`chosen_columns`), `train.py` and `predictor.py` read their column fields from it, and
+# tests/test_unit.py checks it against config.json and the predictor's declared inputs and runs the header matrix over every
+# entry, so a column field added to the form without being added here fails a test instead of colliding in a run.
+COLUMN_FIELDS = {
+    "labelColumn": ("label", "label_column"),
+    "proteinAColumn": ("sequence_a", "protein_a_column"),
+    "proteinBColumn": ("sequence_b", "protein_b_column"),
+    "sequenceColumn": ("sequence", "sequence_column"),
+    "splitColumn": ("split", "split_column"),
+}
+# which canonical names each task reads, and which column fields the predictor declares (it has no split column)
+TASK_COLUMNS = {"ppi": ("sequence_a", "sequence_b", "label", "split"), "property": ("sequence", "label", "split")}
+PREDICT_COLUMN_FIELDS = ("labelColumn", "proteinAColumn", "proteinBColumn", "sequenceColumn")
+
+
+def chosen_columns(task: str, headers: dict[str, str]) -> dict[str, str]:
+    """canonical name -> the header the user chose, for every column field of `headers` (form field -> header) that applies to
+    `task` and was filled in. The only way a rename gets its roles."""
+    return {canonical: headers[field] for field, (canonical, _) in COLUMN_FIELDS.items()
+            if canonical in TASK_COLUMNS[task] and headers.get(field)}
+
+
 def rename_selected(df, **roles: str):
     """Rename the columns the caller selected to the names the rest of the port reads: each keyword is a canonical name
     (`sequence_a`, `sequence_b`, `sequence`, `label`) and its value the CSV header selected for it.
@@ -90,33 +114,32 @@ def rename_selected(df, **roles: str):
     return df.rename(columns={**aside, **chosen})
 
 
-def prepare_query_frame(csv_path, task: str, *, protein_a: str = "", protein_b: str = "", sequence: str = "",
-                        label_column: str = ""):
-    """The query CSV of a prediction: required columns present, incomplete rows dropped, selected columns renamed to
-    sequence_a/sequence_b (ppi) or sequence (property), and the optional label column to `label`. Rows are re-indexed
-    from 0. Returns (frame, label name): the label column is part of the same simultaneous rename as the protein columns
-    (a label column that is itself called `sequence` must not be set aside as a collision and have its name taken by
-    the protein column), so later steps read it as `label`; the name is "" when no usable label column was given (none, or
-    the one column chosen as both a protein column and the label)."""
-    required = [protein_a, protein_b] if task == "ppi" else [sequence]
-    df = read_label_csv(csv_path, required + ([label_column] if label_column else [])).dropna(subset=required)
-    roles = {"sequence_a": protein_a, "sequence_b": protein_b} if task == "ppi" else {"sequence": sequence}
-    label_name = "label" if label_column and label_column not in required else ""
-    if label_name:
-        roles["label"] = label_column
-    return rename_selected(df, **roles).reset_index(drop=True), label_name
+def prepare_query_frame(csv_path, task: str, headers: dict[str, str]):
+    """The query CSV of a prediction: required columns present, incomplete rows dropped, every column the user chose renamed
+    to its canonical name (sequence_a/sequence_b or sequence, label, split) in ONE simultaneous rename. `headers` maps form
+    field -> header. Returns (frame, label name): "label" when a label column was given, else "". One column chosen as
+    both a protein column and the label gives predictions without labels (as before) rather than an error."""
+    roles = chosen_columns(task, headers)
+    data = [header for canonical, header in roles.items() if canonical not in ("label", "split")]
+    if roles.get("label") in data:
+        roles.pop("label")
+    required = [header for canonical, header in roles.items() if canonical != "split"]
+    df = read_label_csv(csv_path, required).dropna(subset=data)
+    return rename_selected(df, **roles).reset_index(drop=True), ("label" if "label" in roles else "")
 
 
-def check_split_column(df, split_column: str) -> dict[str, int]:
-    """get_inputs.check_dynamicsplm_split_column"""
-    if split_column not in df.columns:
+def check_split_column(df, split_column: str, column: str | None = None) -> dict[str, int]:
+    """get_inputs.check_dynamicsplm_split_column. `split_column` is the user's header (for messages); `column` is the
+    column of `df` that holds it (the canonical `split` after `prepare_training_frame`'s rename; the header itself if None)."""
+    column = column or split_column
+    if column not in df.columns:
         raise InputError(f"The split column '{split_column}' is not in the CSV. Columns found: "
                          f"{', '.join(str(c) for c in df.columns)}.")
-    blank = df[split_column].isna() | (df[split_column].astype(str).str.strip() == "")
+    blank = df[column].isna() | (df[column].astype(str).str.strip() == "")
     if blank.any():
         raise InputError(f"The split column '{split_column}' has {int(blank.sum())} blank rows. "
                          "Every row needs a train, val or test label.")
-    values = df[split_column].astype(str).str.strip().str.lower()
+    values = df[column].astype(str).str.strip().str.lower()
     counts = values.value_counts().to_dict()
     unknown = sorted(set(counts) - {"train", "val", "test"})
     if unknown:
@@ -148,6 +171,19 @@ class TrainParams:
     a3m_files: list[Path] = field(default_factory=list)
 
 
+def training_headers(p: TrainParams) -> dict[str, str]:
+    """form field -> the header the user chose, for every column field (COLUMN_FIELDS), read off the TrainParams."""
+    return {field: getattr(p, attr) for field, (_, attr) in COLUMN_FIELDS.items()}
+
+
+def split_training_frame(p: TrainParams, df, task_subtype: str):
+    """(train, valid, test) frames: the user's own split column when given (canonical `split` in `df`), else the stratified
+    fractions."""
+    if p.split_column:
+        return D.column_split(df, "split")
+    return D.stratified_split(df, p.validation_split, task_subtype, test_frac=p.test_split)
+
+
 def require_two_classes(values, label_column: str) -> None:
     """A classifier needs at least two distinct labels. With one, a property model gets a single output and fails after the
     conformer pre-pass, and a PPI model trains on a one-class set (a lone label "1" would be encoded as class 0)."""
@@ -158,14 +194,14 @@ def require_two_classes(values, label_column: str) -> None:
         )
 
 
-def require_split_train_covers_classes(df, classes, split_column: str, label_column: str) -> None:
+def require_split_train_covers_classes(df, classes, split_column: str, label_column: str, column: str | None = None) -> None:
     """With the user's own split column, the train rows must hold every class.
 
     `check_split_column` only needs each of train, val and test to have a row; a split that puts one class entirely in val or
     test passes it and would train a classifier that has never seen that class while still reporting held-out metrics. The
     fraction splits are stratified per class, so only this path needs the check. Raised before any conformer work.
     """
-    train, _, _ = D.column_split(df, split_column)
+    train, _, _ = D.column_split(df, column or split_column)
     present = {str(v) for v in train["label"]}
     missing = [str(c) for c in classes if str(c) not in present]
     if missing:
@@ -179,12 +215,17 @@ def prepare_training_frame(p: TrainParams):
     """get_inputs.dynamicsplm_finetune: read, drop incomplete rows, rename to sequence_a/_b/sequence + label."""
     if not p.split_column and p.test_split > 0 and p.validation_split <= 0:
         raise InputError("Test Split needs a Validation Split above 0. Set Validation Split, or leave Test Split at 0.")
+    if p.task not in TASK_COLUMNS:
+        raise InputError(f"Unknown task mode for dynamicsplm-finetune: '{p.task}'. Expected 'ppi' or 'property'.")
+    # every column the user chose, in ONE simultaneous rename (see COLUMN_FIELDS): the split column included, so one that is
+    # itself called `label` or `sequence_a` keeps its data and the data columns keep theirs
+    roles = chosen_columns(p.task, training_headers(p))
+    required = [header for canonical, header in roles.items() if canonical != "split"]
+    df = read_label_csv(p.csv_path, required).dropna(subset=required)
+    df = rename_selected(df, **roles)
     if p.task == "ppi":
-        required = [p.protein_a_column, p.protein_b_column, p.label_column]
-        df = read_label_csv(p.csv_path, required).dropna(subset=required)
-        df = rename_selected(df, sequence_a=p.protein_a_column, sequence_b=p.protein_b_column, label=p.label_column)
         if p.split_column:
-            check_split_column(df, p.split_column)
+            check_split_column(df, p.split_column, "split")
 
         def _norm_label(v):
             try:
@@ -203,20 +244,15 @@ def prepare_training_frame(p: TrainParams):
                 "column to two classes, or use the Sequence Property task for multi-class."
             )
         if p.split_column:
-            require_split_train_covers_classes(df, distinct, p.split_column, p.label_column)
-    elif p.task == "property":
-        required = [p.sequence_column, p.label_column]
-        df = read_label_csv(p.csv_path, required).dropna(subset=required)
-        df = rename_selected(df, sequence=p.sequence_column, label=p.label_column)
+            require_split_train_covers_classes(df, distinct, p.split_column, p.label_column, "split")
+    else:
         kind, classes = D.detect_label_schema(df["label"])
         if kind == "classification":
             require_two_classes(classes, p.label_column)
         if p.split_column:
-            check_split_column(df, p.split_column)
+            check_split_column(df, p.split_column, "split")
             if kind == "classification":
-                require_split_train_covers_classes(df, classes, p.split_column, p.label_column)
-    else:
-        raise InputError(f"Unknown task mode for dynamicsplm-finetune: '{p.task}'. Expected 'ppi' or 'property'.")
+                require_split_train_covers_classes(df, classes, p.split_column, p.label_column, "split")
     return df.reset_index(drop=True)
 
 
@@ -435,10 +471,7 @@ def finetune(p: TrainParams, work: Path, out: Path, *, log_datasets=None, instal
         def write_lmdb(d, path):
             D.write_property_lmdb(d, path, task_subtype=task_subtype, shp_map=shp_map, label_classes=classes)
 
-    if p.split_column:
-        train_df, valid_df, test_df = D.column_split(df, p.split_column)
-    else:
-        train_df, valid_df, test_df = D.stratified_split(df, p.validation_split, task_subtype, test_frac=p.test_split)
+    train_df, valid_df, test_df = split_training_frame(p, df, task_subtype)
     held_out = test_df is not df  # stratified_split returns the same object when the split is off
 
     train_lmdb, valid_lmdb, test_lmdb = work / "train.lmdb", work / "valid.lmdb", work / "test.lmdb"

@@ -55,11 +55,7 @@ def main():
     params = dplm_run.TrainParams(
         task=get_text("taskType", default="ppi"),
         csv_path=csv_path,
-        label_column=get_text("labelColumn"),
-        protein_a_column=get_text("proteinAColumn"),
-        protein_b_column=get_text("proteinBColumn"),
-        sequence_column=get_text("sequenceColumn"),
-        split_column=get_text("splitColumn"),
+        **{attr: get_text(field) for field, (_, attr) in dplm_run.COLUMN_FIELDS.items()},  # every column field, from the one list
         epochs=int(hp["epochs"]),
         learning_rate=float(hp["learningRate"]),
         conformers=int(hp["conformers"]),
