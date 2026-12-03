@@ -249,7 +249,7 @@ class AbstractModel(pl.LightningModule):
             if dist.get_rank() == 0:
                 # save the best checkpoint
                 best_value = getattr(self, f"best_value", None)
-                if best_value:
+                if best_value is not None:  # Tamarind: upstream's `if best_value:` read an exact 0.0 as unset; VENDORED.md
                     if mode == "min" and now_value < best_value or mode == "max" and now_value > best_value:
                         setattr(self, "best_value", now_value)
                         self.save_checkpoint(save_info)

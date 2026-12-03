@@ -116,6 +116,11 @@ Models trained by this tool only.
   never saw that class and still reporting held-out metrics.
 - **A label column with a single class is refused up front** (before any conformer work), instead of failing after the conformer
   pre-pass (property) or training on a one-class set (PPI).
+- **A best validation value of exactly 0 is kept as the best.** The vendored `check_save_condition` treated 0.0 as "no best yet", so the
+  next validation overwrote `model.pth` even with a worse value, while the registered checkpoint (and the step the final scores are
+  logged at) stayed with the earlier one and the final test described other weights. It now tests `is not None`. Any other run is
+  untouched; whether an exact 0.0 occurs in practice was not measured (a zero MSE needs bit-exact predictions; a zero accuracy is
+  easiest on a tiny validation set).
 - Inputs: a CSV file input plus text inputs for the column names (custom tools have no column picker). `conformerFiles`
   became `conformerZip` (above).
 - Images: public base, SaProt-650M and BioEmu weights baked at pinned revisions, foldseek pinned to release 10-941cd33 (the

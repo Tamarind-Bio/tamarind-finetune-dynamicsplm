@@ -10,6 +10,7 @@ fork's version of each file, so every difference from upstream is listed here.
 |---|---|
 | `dataset/dynamic_plm/dynamic_plm_regression_dataset.py` | `__getitem__` returns `(entry["name"], "unknown")` as `info` instead of `None`; the regression model unpacks `uniprot_id, protein_type = info[0]` when it writes test predictions. Fork patch. |
 | `model/dynamic_plm/dynamic_plm_regression_model.py` | `initialize_metrics` keeps `MeanSquaredError` only: Spearman, R2 and Pearson need two samples and crash at batch size 1. Fork patch. |
+| `model/abstract_model.py` | `check_save_condition` tests `best_value is not None` instead of `best_value` being truthy. Upstream treated a best value of exactly 0.0 (a zero validation loss, or a zero accuracy) as unset, so the next validation overwrote the saved best model even when it was worse. NOT in the built-in; a Tamarind patch, because the SDK registers the best checkpoint by value while the trainer reloads `model.pth` for the final test, and the two must be the same weights. No effect unless a best value is exactly 0. |
 | `dataset/lmdb_dataset.py` | The train DataLoader draws from a `WeightedRandomSampler` when `TAMARIND_SAMPLER_WEIGHTS_FILE` points at a weights file (class weighting "balanced"). The built-in applies this edit at run time; here it is applied in the file, with the same environment gate. |
 | `utils/module_loader.py` | No `wandb` import (the wandb logger is not used; `logger: False`). |
 
