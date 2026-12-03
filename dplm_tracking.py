@@ -7,7 +7,8 @@ wraps AbstractModel.save_checkpoint (called by check_save_condition when the che
 that every improvement also becomes a tm.checkpoint holding the COMPLETE artifact (model.pth + model.json).
 
 Names (trainer key -> reported name):
-    train_acc / train_auroc / train_loss / loss   -> train/acc, train/auroc, train/loss   (mean over one optimizer step)
+    train_acc / train_loss / loss                 -> train/acc, train/loss   (mean over one optimizer step)
+    train_auroc                                   -> dropped (see SKIP_TRAIN_KEYS)
     valid_acc / valid_auroc / valid_loss          -> val/acc, val/auroc, val/loss
     test_acc / test_auroc / test_loss             -> test/*   (the final scores come from test_predictions.csv, below)
     (lr, epoch)                                   -> train/lr, epoch
@@ -29,7 +30,12 @@ from typing import Any
 import tm_track
 
 OBJECTIVE = ("val/score", "max")
-SKIP_TRAIN_KEYS = {"avg_gate", "task_loss"}
+# train_auroc (the PPI model only) is computed per micro-batch: the batch size is 1, the metric state is reset right after
+# that one label is logged, and AUROC needs both classes, so every value is undefined or meaningless, and the mean of the 16
+# micro-batches of a step is not the AUROC of those 16 samples. The built-in never reported it (its logger is off). train/acc
+# IS reported: the mean of 16 single-sample accuracies is the accuracy over those 16 samples. val/auroc is computed over
+# the whole validation pass and is kept.
+SKIP_TRAIN_KEYS = {"avg_gate", "task_loss", "train_auroc"}
 VALID_NAMES = {"valid_acc": "val/acc", "valid_auroc": "val/auroc", "valid_loss": "val/loss"}
 
 

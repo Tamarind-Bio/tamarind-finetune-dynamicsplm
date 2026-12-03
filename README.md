@@ -67,8 +67,10 @@ splits). With `validationSplit` 0 and no split column, train, validation and tes
 
 ## What it reports
 
-- Live, per optimizer step (decimated to at most about 2,000 points): `train/loss` (and for classifiers `train/acc`,
-  PPI `train/auroc`), mean over the 16 samples of the step; `train/lr`; `epoch`.
+- Live, per optimizer step (decimated to at most about 2,000 points): `train/loss` (and for classifiers `train/acc`),
+  mean over the 16 samples of the step; `train/lr`; `epoch`. There is NO `train/auroc`: the PPI model computes one per
+  micro-batch of a single sample, which is undefined (the built-in logged it nowhere), so it is not reported; `val/auroc`
+  is computed over the whole validation pass and is.
 - Live, twice per epoch: `val/loss`, and for classifiers `val/acc` (PPI also `val/auroc`).
   `val/loss` is the cross-entropy for PPI and classification and the mean squared error for regression.
 - **Objective: `val/score`, max.** The three tasks select their checkpoint on different metrics, and the decorator takes one,

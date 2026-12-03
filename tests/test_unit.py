@@ -564,6 +564,8 @@ def test_sixteen_micro_batches_report_one_mean_point(run_dir):
     assert [(p["step"], p["train/loss"]) for p in points] == [(0, 7.5), (1, 4.0)]
     assert points[0]["train/acc"] == 0.5 and points[0]["train/lr"] == 2e-5
     assert not any("avg_gate" in k for m in points for k in m)
+    # the per-micro-batch training AUROC (a single label each, so undefined) is never reported; the validation one is
+    assert not any("auroc" in k for m in points for k in m)
 
 
 def test_regression_train_loss_is_counted_once(run_dir):
