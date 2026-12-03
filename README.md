@@ -152,7 +152,7 @@ Models trained by this tool only.
 Known upstream behaviour kept: BioEmu's `pos` arrays are in nanometres and are written into the PDB coordinate columns (angstroms) as they
 are (`dplm_data.npz_to_pdb`, the same code as the built-in's and upstream's), so foldseek computes the 3Di tokens, and from them the dynamics
 features, on structures 10 times smaller than the real ones; measured on a 40-residue helix, 32 of 40 tokens differ from those of the
-same structure in angstroms. Training and serving use the same convention. The optimizer is built before the structure-embedding layer replaces the word embeddings, so that
+same structure in angstroms. Training and serving use the same convention. With your own `splitColumn` the checks need a row in each of train, val and test and every class in train, not in val or test (as in the built-in): a binary PPI split whose validation or test rows hold one class is accepted, `val/auroc` is then undefined, and the helper that computes the final test scores (`dplm_data.py`, the built-in's `_binary_auroc`) reports a fixed 0.5 for `test/auroc` when a class is absent; read it with the class counts of your test rows. The optimizer is built before the structure-embedding layer replaces the word embeddings, so that
 layer's table (`SHPEmbeddingLayer`, initialised from SaProt's embeddings) is never updated by training; constant learning
 rate, batch size 1, a checkpoint rule on validation accuracy, regression trained with fp16 and only `MeanSquaredError` as a training-time metric, one validation set that picks the model.
 
