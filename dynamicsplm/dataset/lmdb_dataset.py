@@ -22,6 +22,17 @@ import requests
 _10TB = 10995116277760
 
 
+def _map_size(path):
+    # Tamarind patch (dynamicsplm/VENDORED.md): upstream opens every LMDB with map_size=_10TB. On the Tamarind platform (gVisor) a
+    # mapped file is charged to the sandbox's memory at its full map size, which killed another tool of this family on staging
+    # (MemAvailable 25.8 GB -> 0 kB on one lmdb.open). The data file's own size is what LMDB needs to read it (it raises the map to
+    # the committed data size if it is given less).
+    try:
+        return max(os.path.getsize(os.path.join(path, "data.mdb")), 1 << 20)
+    except OSError:
+        return 1 << 30
+
+
 class LMDBDataset(pl.LightningDataModule):
     """
     Abstract class from which other datasets inherit. We use LMDB database for all subclasses.
@@ -71,7 +82,7 @@ class LMDBDataset(pl.LightningDataModule):
             self._close_lmdb()
             
         # open lmdb
-        self.env = lmdb.open(path, lock=False, map_size=_10TB)
+        self.env = lmdb.open(path, lock=False, map_size=_map_size(path))
         self.operator = self.env.begin()
     
     def _close_lmdb(self):

@@ -937,15 +937,37 @@ def _seq_field(raw_seq: str, shp_map: dict[str, dict] | None, what: str) -> tupl
     return raw_seq, None
 
 
+# On the platform (gVisor) a mapped LMDB file is charged to the sandbox's memory at its full map size, so a huge map can leave no
+# memory free and get the tool killed (measured on staging for the saprot tool: one lmdb.open with a 10 TB map took MemAvailable from
+# 25.8 GB to 0 kB). The write map therefore starts small and doubles when LMDB reports it full; the transaction that hit the limit is
+# abandoned and the whole write starts again on the larger map, so the rows written are the same as with a 10 GiB map.
+_LMDB_START_MAP_SIZE = 64 * 1024 * 1024
+
+
+def _write_lmdb(out_lmdb_path: str, fill) -> None:
+    """Create the LMDB at out_lmdb_path and run fill(txn) in one write transaction, growing the map on MapFullError."""
+    import lmdb
+    map_size = _LMDB_START_MAP_SIZE
+    while True:
+        shutil.rmtree(out_lmdb_path, ignore_errors=True)  # a path reused by an earlier run (or an abandoned try) must not keep its rows
+        env = lmdb.open(out_lmdb_path, map_size=map_size)
+        try:
+            with env.begin(write=True) as txn:
+                fill(txn)
+            return
+        except lmdb.MapFullError:
+            map_size *= 2
+        finally:
+            env.close()
+
+
 def write_ppi_lmdb(df, out_lmdb_path: str, shp_map: dict[str, dict] | None = None,
                    label_classes: list[str] | None = None) -> None:
     """Per-pair LMDB for PPI training. seq_1/seq_2 carry SaProt's combined <AA><3Di>
     string (from each sequence's SHP entry); shp_1/shp_2 carry the dynamics histogram."""
-    import lmdb
     classes = label_classes or ["0", "1"]
-    shutil.rmtree(out_lmdb_path, ignore_errors=True)  # a path reused by an earlier run must not keep that run's rows
-    env = lmdb.open(out_lmdb_path, map_size=10 * 1024 * 1024 * 1024)
-    with env.begin(write=True) as txn:
+
+    def fill(txn):
         for i, row in enumerate(df.itertuples(index=False)):
             seq_1, shp_1 = _seq_field(row.sequence_a, shp_map, f"row {i} protein A")
             seq_2, shp_2 = _seq_field(row.sequence_b, shp_map, f"row {i} protein B")
@@ -962,7 +984,8 @@ def write_ppi_lmdb(df, out_lmdb_path: str, shp_map: dict[str, dict] | None = Non
                 payload["shp_2"] = shp_2
             txn.put(str(i).encode(), json.dumps(payload).encode())
         txn.put(b"length", str(len(df)).encode())
-    env.close()
+
+    _write_lmdb(out_lmdb_path, fill)
 
 
 def write_property_lmdb(df, out_lmdb_path: str, task_subtype: str,
@@ -975,11 +998,9 @@ def write_property_lmdb(df, out_lmdb_path: str, task_subtype: str,
       classification → DynamicPLMClassificationDataset reads entry["label"]
       regression     → DynamicPLMRegressionDataset reads entry["fitness"]
     """
-    import lmdb
-    shutil.rmtree(out_lmdb_path, ignore_errors=True)  # a path reused by an earlier run must not keep that run's rows
-    env = lmdb.open(out_lmdb_path, map_size=10 * 1024 * 1024 * 1024)
     label_key = "fitness" if task_subtype == "regression" else "label"
-    with env.begin(write=True) as txn:
+
+    def fill(txn):
         for i, row in enumerate(df.itertuples(index=False)):
             value = _encode_label(row.label, task_subtype, label_classes)
             seq, shp = _seq_field(row.sequence, shp_map, f"row {i}")
@@ -992,7 +1013,8 @@ def write_property_lmdb(df, out_lmdb_path: str, task_subtype: str,
                 payload["shp"] = shp
             txn.put(str(i).encode(), json.dumps(payload).encode())
         txn.put(b"length", str(len(df)).encode())
-    env.close()
+
+    _write_lmdb(out_lmdb_path, fill)
 
 
 # ────────────────────────────────────────────────────────────────────────────────
