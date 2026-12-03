@@ -126,6 +126,9 @@ Models trained by this tool only.
   The file is removed before the trainer starts, for training and for serving. The same goes for the staged conformers and MSAs (read
   with a recursive glob, so a leftover file from an earlier request could stand in for a sequence this request did not supply) and
   for an LMDB path written twice: each is emptied or replaced first.
+- **A query column called `label` that you did not pick as `labelColumn` is ignored.** The built-in's LMDB writer read any column of
+  that name as the ground truth (and renaming your chosen column onto it made two), so the query could crash on values that are not
+  classes or numbers, or report the unrelated column as the true label. `label` now only ever holds what `labelColumn` names, or 0.
 - **A regression model carries a numeric `labelColumn` into `label`.** The built-in said the label column was "not supported for this
   model", ignored it and wrote the placeholder 0 for every row, which reads like a true target of 0. Now, when every row of the
   column is a finite number, `label` holds those numbers exactly as given; otherwise the run says so and `label` stays 0.

@@ -521,6 +521,11 @@ def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conforme
     classes = metadata.get("label_classes")
 
     has_true_labels = False
+    if label_column != "label" and "label" in df.columns:
+        # `label` is the name the LMDB writer reads as the ground truth. A column of that name the caller did NOT pick as the
+        # labelColumn is just another input column: left in place it was encoded as the truth (a crash when its values are
+        # not classes or numbers), and renaming the chosen label column onto it would have made two `label` columns.
+        df = df.drop(columns=["label"])
     if label_column and label_column in df.columns and classes:
         canon_to_class = {canon_label(c): c for c in classes}
         provided = df[label_column].map(canon_label)
