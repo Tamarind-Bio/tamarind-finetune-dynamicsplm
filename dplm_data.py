@@ -1040,6 +1040,12 @@ def emit_training_yaml(
                 "MASTER_PORT": 48528,
                 "WORLD_SIZE": 1,
                 "NODE_RANK": 0,
+                # One process, one GPU, but the trainer still builds an NCCL process group. On the platform's sandboxed pod NCCL's
+                # bootstrap could not connect to the pod's own address ("Net : Connect to <pod ip> failed : Software caused
+                # connection abort", staging job dplm-sweep-1), so keep its traffic on the loopback interface. An environment
+                # that already sets either variable wins (see run_trainer).
+                "NCCL_SOCKET_IFNAME": "lo",
+                "NCCL_IB_DISABLE": "1",
             },
         },
         "model": {
