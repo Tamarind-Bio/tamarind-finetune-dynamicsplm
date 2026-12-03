@@ -121,6 +121,10 @@ Models trained by this tool only.
   logged at) stayed with the earlier one and the final test described other weights. It now tests `is not None`. Any other run is
   untouched; whether an exact 0.0 occurs in practice was not measured (a zero MSE needs bit-exact predictions; a zero accuracy is
   easiest on a tiny validation set).
+- **A regression model carries a numeric `labelColumn` into `label`.** The built-in said the label column was "not supported for this
+  model", ignored it and wrote the placeholder 0 for every row, which reads like a true target of 0. Now, when every row of the
+  column is a finite number, `label` holds those numbers exactly as given; otherwise the run says so and `label` stays 0.
+  Classification and PPI are unchanged. Nothing about training or the predictions themselves changes.
 - Inputs: a CSV file input plus text inputs for the column names (custom tools have no column picker). `conformerFiles`
   became `conformerZip` (above).
 - Images: public base, SaProt-650M and BioEmu weights baked at pinned revisions, foldseek pinned to release 10-941cd33 (the

@@ -10,7 +10,7 @@ named, plus `score`:
     ppi             name_1, name_2, prob_0, prob_1, label            score = prob_1
     classification  name, prob_0 .. prob_{k-1}, label                score = the predicted class's probability, plus predicted_class
     regression      name, protein_type, prediction, label            score = prediction
-`label` is 0 unless a labelColumn is given. `name` is row_<i> (row_<i>_a / row_<i>_b for pairs), i counting from 0 over the
+`label` is 0 unless a labelColumn is given (classes of a classifier, numbers for a regression model). `name` is row_<i> (row_<i>_a / row_<i>_b for pairs), i counting from 0 over the
 rows that remained after empty ones were dropped.
 """
 
@@ -48,7 +48,7 @@ from job_inputs import get_text, read_inputs_json, resolve_file, resolve_file_li
         {"name": "conformers", "type": "number", "lowerBound": 1, "required": False,
          "displayName": "Conformers per Protein (K)", "descr": "Leave blank to use the K the model was trained with"},
         {"name": "labelColumn", "type": "text", "required": False,
-         "displayName": "Label Column (optional)", "descr": "Optional: header of a column of true labels (classification) to carry into the label column of the output"},
+         "displayName": "Label Column (optional)", "descr": "Optional: header of a column of true labels (the trained classes, or numbers for a regression model) to carry into the label column of the output"},
     ],
     outputs={"score": "number"},
 )

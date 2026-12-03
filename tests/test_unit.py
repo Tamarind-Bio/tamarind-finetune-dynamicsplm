@@ -106,6 +106,59 @@ def test_prediction_rows_name_the_headerless_columns(tmp_path):
 
 
 # ---------------------------------------------------------------- conformer and a3m matching
+def _predict_regression_frame(tmp_path, monkeypatch, df, label_column, capsys=None):
+    """dplm_run.predict_frame for a regression model with the conformer and trainer steps stubbed: the trainer's
+    test_predictions.csv carries the placeholder label 0, as the real one does when no label was written to the LMDB."""
+    import dplm_run
+
+    seen = {}
+    monkeypatch.setattr(dplm_run, "build_shp_map_for", lambda *a, **k: {})
+    monkeypatch.setattr(dplm_run, "require_full_coverage", lambda *a, **k: None)
+
+    def write_lmdb(frame, path, **kwargs):
+        seen["df"] = frame.copy()
+
+    def emit_yaml(*, out_path, out_dir, **kwargs):
+        out_path.write_text("model:\n  save_path: x\n")
+        seen["out_dir"] = out_dir
+        return out_path
+
+    def run_trainer(yaml_path):
+        lines = [f"row_{i}\tunknown\t{0.5 + i}\t0.0" for i in range(len(seen["df"]))]
+        (seen["out_dir"] / "test_predictions.csv").write_text("\n".join(lines) + "\n")
+
+    monkeypatch.setattr(dplm_run.D, "write_property_lmdb", write_lmdb)
+    monkeypatch.setattr(dplm_run.D, "emit_training_yaml", emit_yaml)
+    monkeypatch.setattr(dplm_run, "run_trainer", run_trainer)
+    rows, info = dplm_run.predict_frame(df, {"task": "property"}, tmp_path / "model.pth", tmp_path / "work",
+                                        k_conformers=1, conformer_dirs=None, a3m_dir=None, label_column=label_column)
+    return rows, info, seen["df"]
+
+
+@pytest.mark.parametrize("label_column,values,expected", [
+    ("y", [0.1, -2.5, 1e-7], [0.1, -2.5, 1e-7]),   # supplied numbers come back exactly, not float32-rounded
+    ("y", ["0.1", "2", " 3.5 "], [0.1, 2.0, 3.5]),  # numeric text is numeric
+    ("y", [0.1, None, 3.0], None),                  # a blank: prediction only, label stays the placeholder
+    ("y", [0.1, "abc", 3.0], None),
+    ("label", [0.1, "abc", 3.0], None),             # a column literally named label that is unusable must not reach the LMDB
+])
+def test_a_regression_model_carries_numeric_labels_into_the_label_column(tmp_path, monkeypatch, label_column, values, expected):
+    df = pd.DataFrame({"sequence": ["AAAA", "CCCC", "DDDD"], label_column: values})
+    rows, info, lmdb_df = _predict_regression_frame(tmp_path, monkeypatch, df, label_column)
+    assert [r["prediction"] for r in rows] == [0.5, 1.5, 2.5]
+    if expected is None:
+        assert [r["label"] for r in rows] == [0.0, 0.0, 0.0] and not info["has_true_labels"]
+        assert list(lmdb_df["label"]) == [0, 0, 0] and (label_column != "label" or "label" in lmdb_df)
+    else:
+        assert [r["label"] for r in rows] == expected and info["has_true_labels"]
+
+
+def test_a_regression_model_without_a_label_column_reports_the_placeholder(tmp_path, monkeypatch):
+    df = pd.DataFrame({"sequence": ["AAAA", "CCCC"], "y": [1.0, 2.0]})
+    rows, info, _ = _predict_regression_frame(tmp_path, monkeypatch, df, "")
+    assert [r["label"] for r in rows] == [0.0, 0.0] and not info["has_true_labels"]
+
+
 def test_conformer_map_matches_by_the_npz_sequence_not_the_folder(tmp_path):
     seqs = make_sequences(3)
     dirs = []

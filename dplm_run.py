@@ -482,6 +482,17 @@ def read_prediction_rows(tsv: Path, task: str, classes: list[str] | None) -> lis
     return rows
 
 
+def numeric_labels(column) -> list[float] | None:
+    """The values of a regression label column as floats, or None unless every row holds a finite number."""
+    import numpy as np
+    import pandas as pd
+
+    values = pd.to_numeric(column, errors="coerce").to_numpy(dtype=float)
+    if len(values) == 0 or not np.isfinite(values).all():
+        return None
+    return values.tolist()
+
+
 def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conformers: int,
                   conformer_dirs: list[Path] | None, a3m_dir: Path | None, label_column: str = "") -> tuple[list[dict], dict]:
     """run_dynamicsplm.inference(): conformers for the QUERY sequences, an LMDB, then the upstream trainer at 0 epochs.
@@ -503,6 +514,15 @@ def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conforme
             has_true_labels = True
         else:
             print(f"[dynamicsplm-inference] labelColumn '{label_column}' outside the model's classes {classes}; "
+                  "reporting predictions only.", flush=True)
+            if label_column == "label" and "label" in df.columns:
+                df = df.drop(columns=["label"])
+
+    regression_labels = None
+    if label_column and label_column in df.columns and not classes:
+        regression_labels = numeric_labels(df[label_column])
+        if regression_labels is None:
+            print(f"[dynamicsplm-inference] labelColumn '{label_column}' is not numeric in every row; "
                   "reporting predictions only.", flush=True)
             if label_column == "label" and "label" in df.columns:
                 df = df.drop(columns=["label"])
@@ -537,4 +557,12 @@ def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conforme
 
     tsv = out / "test_predictions.csv"
     rows = read_prediction_rows(tsv, task, classes)
+    if regression_labels is not None:
+        # The trainer's `label` column is the placeholder 0 for a regression model (the built-in reported "not supported for
+        # this model"); the supplied numbers are carried into it, exactly as given, row by row.
+        if len(rows) != len(regression_labels):
+            raise RuntimeError(f"the trainer wrote {len(rows)} prediction rows for {len(regression_labels)} input rows")
+        for row, value in zip(rows, regression_labels):
+            row["label"] = value
+        has_true_labels = True
     return rows, {"has_true_labels": has_true_labels, "predictions_tsv": tsv}
