@@ -1,0 +1,7 @@
+line-length = 120
+# Vendored upstream code (see dynamicsplm/VENDORED.md) is kept as it is; lint only this repo's own files.
+extend-exclude = ["dynamicsplm"]
+
+[lint]
+# The long-standing defaults, named so a newer ruff's wider default set does not change what CI checks.
+select = ["E4", "E7", "E9", "F"]

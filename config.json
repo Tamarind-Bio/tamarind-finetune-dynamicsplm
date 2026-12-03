@@ -1,0 +1,33 @@
+{
+  "displayName": "Dynamics-Aware Protein Property Prediction",
+  "description": "Fine-tune DynamicsPLM (SaProt-650M fused with BioEmu conformer dynamics) for protein-protein interaction (binary label) or a per-sequence property (regression or classification). Needs BioEmu conformers (a zip) or one a3m per sequence.",
+  "gpuType": "L40S",
+  "memory": "48Gi",
+  "cpu": 3,
+  "inputs": [
+    {"name": "taskType", "type": "dropdown", "required": true, "options": ["ppi", "property"], "default": "ppi",
+     "displayName": "Task Mode",
+     "descr": "ppi: pairs of proteins with a binary label (columns: protein A, protein B, label). property: one sequence with a numeric (regression) or categorical (classification) label."},
+    {"name": "csvFile", "type": "file", "extension": ["csv"], "required": true,
+     "displayName": "Training Data",
+     "descr": "CSV with sequence(s) and label. PPI mode needs two protein columns + a binary label; Sequence Property needs one sequence column + a property column."},
+    {"name": "labelColumn", "type": "text", "required": true,
+     "displayName": "Label Column",
+     "descr": "Header of the training label column (binary 0/1 for PPI; numeric for regression; categorical for classification)"},
+    {"name": "proteinAColumn", "type": "text", "required": false,
+     "displayName": "Protein A Column", "descr": "PPI only: header of the first protein sequence column"},
+    {"name": "proteinBColumn", "type": "text", "required": false,
+     "displayName": "Protein B Column", "descr": "PPI only: header of the second protein sequence column"},
+    {"name": "sequenceColumn", "type": "text", "required": false,
+     "displayName": "Sequence Column", "descr": "Sequence Property only: header of the protein sequence column"},
+    {"name": "splitColumn", "type": "text", "required": false,
+     "displayName": "Split Column",
+     "descr": "Optional header of a column that assigns each row to train, val or test. Each value needs at least one row. When set, Validation Split and Test Split are ignored."},
+    {"name": "conformerZip", "type": "file", "extension": ["zip"], "required": false,
+     "displayName": "Precomputed BioEmu Conformers (zip)",
+     "descr": "A zip of BioEmu job outputs (their batch_*.npz files), one BioEmu job per unique sequence in the CSV, matched by sequence so names and order do not matter. Run BioEmu with Number of Samples equal to Conformers (K). Provide this or the MSAs below."},
+    {"name": "msaFiles", "type": "file", "extension": ["a3m"], "list": true, "required": false,
+     "displayName": "Precomputed MSAs (one a3m per unique CSV sequence)",
+     "descr": "Used when no conformer zip is given: BioEmu runs inline on these. One .a3m per unique sequence in the CSV, matched by the a3m's query sequence."}
+  ]
+}

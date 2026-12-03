@@ -1,0 +1,50 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: lint
+        run: uvx ruff check --line-length 120 .
+      - name: validate the custom-tool folder (local, no auth)
+        run: uvx --from tamarind-cli==0.7.1 tamarind --json custom-tools validate .
+      - name: unit tests (no torch, no weights, no GPU, no Docker)
+        run: |
+          uv run --python 3.12 --with pytest --with numpy --with pandas --with scipy --with pyyaml --with easydict \
+            --with https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz \
+            pytest tests/test_unit.py -q
+
+  # The real training and prediction path on a CPU, with the SaProt 35M base and the pinned foldseek release. Heavy (torch,
+  # about 140 MB of weights), so it runs on pushes to main and by hand, not on every PR.
+  smoke-cpu:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: trainer environment (the Dockerfile's pins, CPU torch)
+        run: |
+          uv venv --python 3.10 /tmp/venv
+          uv pip install --python /tmp/venv/bin/python --index-url https://download.pytorch.org/whl/cpu torch==1.13.1
+          uv pip install --python /tmp/venv/bin/python pytest \
+            https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz \
+            "numpy<2" "setuptools<70" pytorch-lightning==1.8.4 transformers==4.28.0 "peft==0.3.0" "accelerate==0.20.3" \
+            "torchmetrics==0.9.3" easydict==1.15 biopython==1.88 scipy==1.15.3 lmdb==3.0.0 pandas==2.3.3 \
+            fair-esm==2.0.0 biotite==1.2.0 huggingface-hub==0.36.2 pyyaml tqdm requests
+      - name: SaProt 35M base and foldseek 10-941cd33
+        run: |
+          /tmp/venv/bin/python -c "from huggingface_hub import snapshot_download as d; d(repo_id='westlake-repl/SaProt_35M_AF2', revision='316cd4017d29f4657b959365f24b57f1ee278912', local_dir='/tmp/SaProt_35M_AF2', local_dir_use_symlinks=False, allow_patterns=['config.json','pytorch_model.bin','vocab.txt','tokenizer_config.json','special_tokens_map.json'])"
+          echo "612d676d22c52953e27e923f8d402cd412548965539516d0c3ec98248e612f7f  /tmp/SaProt_35M_AF2/pytorch_model.bin" | sha256sum -c -
+          curl -fsSL -o /tmp/foldseek.tar.gz https://github.com/steineggerlab/foldseek/releases/download/10-941cd33/foldseek-linux-avx2.tar.gz
+          echo "e6a3e3860e76b0b7b858736f627fe680d4d7f0fc7298301d8a92b9f711d74ac7  /tmp/foldseek.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/foldseek.tar.gz -C /tmp
+      - name: train, serve and check conformance on CPU
+        run: DPLM_BASE_DIR=/tmp/SaProt_35M_AF2 FOLDSEEK_BIN=/tmp/foldseek/bin/foldseek /tmp/venv/bin/python -m pytest tests/test_smoke_cpu.py tests/test_pinned_metrics.py -q
