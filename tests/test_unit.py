@@ -5,6 +5,7 @@ import ast
 import dataclasses
 import itertools
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -253,6 +254,113 @@ def test_zip_with_a_path_outside_the_archive_is_refused(tmp_path):
     with pytest.raises(dplm_run.InputError, match="outside the archive"):
         dplm_run.extract_conformer_zip(bad, tmp_path / "dest")
     assert not (tmp_path / "escape").exists()
+
+
+def test_member_names_with_shell_metacharacters_are_extracted_under_safe_names(tmp_path):
+    # the name of an uploaded shard ends up in the PDB path Foldseek is given: it must hold only [A-Za-z0-9._-]
+    names = ["batch_$(touch pwned)_0.npz", "batch_;rm -rf x;_1.npz", "batch_`id`_2.npz", "batch_'q'\"_3.npz",
+             "my job (1)/batch_4.npz", "batch_a b.npz", "batch_a;b.npz"]  # the last two become the same safe name
+    seqs = make_sequences(len(names))
+    zip_path = tmp_path / "hostile.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for i, (name, seq) in enumerate(zip(names, seqs)):
+            write_conformer_npz(tmp_path / f"src{i}", seq)
+            zf.write(tmp_path / f"src{i}" / "batch_0.npz", arcname=name)
+    dest = tmp_path / "dest"
+    dirs = dplm_run.extract_conformer_zip(zip_path, dest)
+    shards = [f for f in dest.rglob("*.npz") if "_by_sequence" not in f.parts]
+    assert len(shards) == len(names)  # none lost to a name collision
+    for f in shards:
+        assert all(re.fullmatch(r"[A-Za-z0-9._-]+", part) for part in f.relative_to(dest).parts), f
+        assert f.name.startswith("batch_") and f.suffix == ".npz"
+    assert {D.parse_npz_query(d) for d in dirs} == set(seqs)  # and every shard is still readable by its sequence
+    assert not (tmp_path / "pwned").exists() and not Path("pwned").exists()
+
+
+def test_a_member_name_that_is_not_a_plain_relative_path_is_refused(tmp_path):
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("a/../batch_0.npz", b"x")  # resolves inside the folder, so only the part check catches it
+    with pytest.raises(dplm_run.InputError, match="plain relative path"):
+        dplm_run.extract_conformer_zip(bad, tmp_path / "dest")
+    with pytest.raises(dplm_run.InputError, match="plain relative path"):
+        dplm_run.safe_member_parts("/abs/batch_0.npz")
+    assert dplm_run.safe_member_parts("./job one/batch_0.npz") == ("job_one", "batch_0.npz")
+
+
+def test_foldseek_is_called_with_an_argument_list_and_never_a_shell(tmp_path, monkeypatch):
+    # the vendored get_struc_seq / transform_pdb_dir built a command string for the shell around the PDB path
+    pytest.importorskip("Bio")
+    import os
+    import subprocess
+
+    monkeypatch.syspath_prepend(str(ROOT / "dynamicsplm"))
+    from utils import foldseek_util
+
+    monkeypatch.chdir(tmp_path)
+    fake_bin = tmp_path / "foldseek"
+    fake_bin.write_text("")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        out = Path(cmd[-1])
+        out.write_text(f"{Path(cmd[-2]).name}_A\tACD\tdvv\n")
+        Path(str(out) + ".dbtype").write_text("")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    def no_shell(*args, **kwargs):
+        raise AssertionError("a command string reached a shell")
+
+    monkeypatch.setattr(foldseek_util.subprocess, "run", fake_run)
+    monkeypatch.setattr(os, "system", no_shell)
+    monkeypatch.setattr(os, "popen", no_shell)
+    for name in ["batch_$(touch_pwned)_0.pdb", "batch_;touch_pwned;_1.pdb", "batch_`touch_pwned`_2.pdb", "batch_'q'\"_3.pdb"]:
+        pdb = tmp_path / name
+        pdb.write_text("ATOM\n")
+        result = foldseek_util.get_struc_seq(str(fake_bin), str(pdb), ["A"], plddt_mask=False)
+        cmd, kwargs = calls[-1]
+        assert isinstance(cmd, list) and cmd[0] == str(fake_bin) and str(pdb) in cmd  # one argument, untouched
+        assert not kwargs.get("shell") and kwargs.get("check") is True
+        assert result["A"][:2] == ("ACD", "dvv")
+    folder = tmp_path / "pdbs;$(touch pwned)"
+    folder.mkdir()
+    foldseek_util.transform_pdb_dir(str(fake_bin), str(folder), "aa", str(tmp_path / "out.fasta"))
+    cmd, kwargs = calls[-1]
+    assert isinstance(cmd, list) and str(folder) in cmd and not kwargs.get("shell")
+    assert not (tmp_path / "pwned").exists()
+
+
+def test_the_bioemu_runner_script_holds_every_interpolated_string_as_a_literal(tmp_path, monkeypatch):
+    hostile = '/x"); __import__("os").system("touch pwned"); ("'
+    monkeypatch.setenv("BIOEMU_SO3_DIR", hostile)
+    monkeypatch.setenv("BIOEMU_EMBEDS_DIR", hostile)
+    monkeypatch.setattr(D.subprocess, "check_call", lambda *args, **kwargs: None)
+    D._run_bioemu_subprocess("ACDE", 2, tmp_path / "out")
+    tree = ast.parse((tmp_path / "out" / "_runner.py").read_text())
+    call = next(n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "sample")
+    literals = {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+    assert literals["cache_so3_dir"] == hostile and literals["cache_embeds_dir"] == hostile and literals["sequence"] == "ACDE"
+    assert not [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "system"]
+
+
+def test_no_source_file_hands_a_command_string_to_a_shell():
+    # the class, kept closed: no os.system / os.popen / shell=True anywhere in the repo's code (tests aside), and the only
+    # exec() calls are the two vendored import statements built from the constant model and dataset paths dplm_data writes
+    banned = re.compile(r"\bos\.(system|popen)\(|shell\s*=\s*True|\bgetoutput\(")
+    hits, execs = [], set()
+    for path in ROOT.rglob("*.py"):
+        rel = path.relative_to(ROOT)
+        if ".git" in rel.parts or "tests" in rel.parts or ".venv" in rel.parts:
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if banned.search(code):
+                hits.append(f"{rel}:{number}")
+            if code.strip().startswith("exec("):
+                execs.add(str(rel))
+    assert hits == []
+    assert execs == {"dynamicsplm/dataset/data_interface.py", "dynamicsplm/model/model_interface.py"}
 
 
 def test_zip_without_npz_is_refused(tmp_path):

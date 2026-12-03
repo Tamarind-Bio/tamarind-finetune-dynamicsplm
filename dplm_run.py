@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import zipfile
@@ -280,6 +281,20 @@ def fresh_dir(path: Path) -> Path:
     return path
 
 
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def safe_member_parts(name: str) -> tuple[str, ...]:
+    """The path of a zip member as folders and a file name made only of [A-Za-z0-9._-]. Anything else in a part becomes "_";
+    a name that is not a plain relative path (a `..` part, an absolute path, a NUL) is refused. The upload's file names end up
+    in the paths of the PDB files Foldseek reads, so they must never carry what a shell or an option parser would act on
+    (the Foldseek call itself no longer uses a shell, see dynamicsplm/VENDORED.md; this is the second guard)."""
+    parts = name.split("/")
+    if name.startswith("/") or ".." in parts or "\x00" in name:
+        raise InputError(f"The conformer zip holds a member name that is not a plain relative path: {name!r}")
+    return tuple(_UNSAFE_NAME_CHARS.sub("_", part) for part in parts if part not in ("", "."))
+
+
 def extract_conformer_zip(zip_path: Path, dest: Path) -> list[Path]:
     """Unpack an uploaded zip of BioEmu outputs and return the folders that hold batch_*.npz.
 
@@ -304,7 +319,14 @@ def extract_conformer_zip(zip_path: Path, dest: Path) -> list[Path]:
         for info in members:
             if info.is_dir() or not Path(info.filename).name.startswith("batch_") or not info.filename.endswith(".npz"):
                 continue  # only the npz shards are read; everything else in the zip is ignored
-            zf.extract(info, dest)
+            target = dest.joinpath(*safe_member_parts(info.filename))
+            n = 0
+            while target.exists():  # two names that become the same safe name must not overwrite each other
+                n += 1
+                target = target.with_name(f"{target.stem}_{n}.npz")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as source, open(target, "wb") as sink:
+                shutil.copyfileobj(source, sink)
     npz = sorted(dest.glob("**/batch_*.npz"))
     if not npz:
         raise InputError("No BioEmu conformer outputs (batch_*.npz) in the zip. Zip the output folder of each BioEmu job.")

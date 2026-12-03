@@ -349,8 +349,8 @@ sample(
     num_samples={num_samples},
     batch_size_100={batch_size_100},
     output_dir={str(out_dir)!r},
-    cache_so3_dir="{so3_dir}",
-    cache_embeds_dir="{embeds_dir}",
+    cache_so3_dir={so3_dir!r},
+    cache_embeds_dir={embeds_dir!r},
     filter_samples=False,  # bioemu 1.1.0 drops all conformers for long proteins → crash; we read raw NPZ, never samples.xtc
 )
 sys.stdout.flush()

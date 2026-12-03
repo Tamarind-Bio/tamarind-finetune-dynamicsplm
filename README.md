@@ -123,6 +123,12 @@ Models trained by this tool only.
   logged at) stayed with the earlier one and the final test described other weights. It now tests `is not None`. Any other run is
   untouched; whether an exact 0.0 occurs in practice was not measured (a zero MSE needs bit-exact predictions; a zero accuracy is
   easiest on a tiny validation set).
+- **An uploaded conformer zip cannot run commands.** The vendored `utils/foldseek_util.py` (the fork's file, so the built-in's code too, and
+  upstream's) ran Foldseek through `os.system` with the PDB path in a command string, and that path carries the file name of a shard in
+  your zip: a name such as `batch_$(...).npz` was executed by the shell. In the built-in the shard names came from BioEmu jobs on the
+  platform; with an uploaded zip they are yours, so this is a fix to a vendored defect that the upload makes reachable. Foldseek is
+  now run with an argument list (no shell, `dynamicsplm/VENDORED.md`), and the zip's member names are reduced to `[A-Za-z0-9._-]`
+  when extracted (`my job (1)/batch_0.npz` becomes `my_job__1_/batch_0.npz`; a name with a `..` part is refused). Nothing else changes.
 - **Each trainer run starts from an empty `test_predictions.csv`.** The vendored trainer opens that file in append mode, so a work folder
   reused between two runs (`DPLM_WORKDIR`) made the second run return the first run's rows as well (or fail the row-count check).
   The file is removed before the trainer starts, for training and for serving. The same goes for the staged conformers and MSAs (read

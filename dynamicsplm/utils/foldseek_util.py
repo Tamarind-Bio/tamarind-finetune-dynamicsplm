@@ -2,6 +2,7 @@
 # THIRD_PARTY_LICENSES/DynamicsPLM-MIT.txt). Source file: utils/foldseek_util.py.
 # Changes from upstream (including Tamarind's deployment patches): dynamicsplm/VENDORED.md.
 import os
+import subprocess
 import time
 import json
 import numpy as np
@@ -47,11 +48,14 @@ def get_struc_seq(foldseek,
     assert os.path.exists(path), f"PDB file not found: {path}"
     
     tmp_save_path = f"get_struc_seq_{process_id}_{time.time()}.tsv"
-    if foldseek_verbose:
-        cmd = f"{foldseek} structureto3didescriptor --threads 1 --chain-name-mode 1 {path} {tmp_save_path}"
-    else:
-        cmd = f"{foldseek} structureto3didescriptor -v 0 --threads 1 --chain-name-mode 1 {path} {tmp_save_path}"
-    os.system(cmd)
+    # Tamarind patch: an argument list, never a shell. Upstream interpolated `path` into a command string run by the shell,
+    # and the path carries the file name of an uploaded BioEmu shard (a name with `$(...)`, `;` or backticks ran as a command).
+    # The path is made absolute so it can never be read as an option. See dynamicsplm/VENDORED.md.
+    cmd = [foldseek, "structureto3didescriptor"]
+    if not foldseek_verbose:
+        cmd += ["-v", "0"]
+    cmd += ["--threads", "1", "--chain-name-mode", "1", os.path.abspath(path), tmp_save_path]
+    subprocess.run(cmd, check=True)
     
     # Check whether the structure is predicted by AlphaFold2
     if plddt_mask == "auto":
@@ -145,8 +149,9 @@ def transform_pdb_dir(foldseek: str, pdb_dir: str, seq_type: str, save_path: str
     assert seq_type in ["aa", "foldseek"], f"seq_type must be 'aa' or 'foldseek'!"
     
     tmp_save_path = f"get_struc_seq_{time.time()}.tsv"
-    cmd = f"{foldseek} structureto3didescriptor --chain-name-mode 1 {pdb_dir} {tmp_save_path}"
-    os.system(cmd)
+    # Tamarind patch: an argument list, never a shell (see get_struc_seq above and dynamicsplm/VENDORED.md).
+    subprocess.run([foldseek, "structureto3didescriptor", "--chain-name-mode", "1", os.path.abspath(pdb_dir), tmp_save_path],
+                   check=True)
     
     with open(tmp_save_path, "r") as r, open(save_path, "w") as w:
         for line in r:
