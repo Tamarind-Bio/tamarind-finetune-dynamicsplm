@@ -79,12 +79,12 @@ class DynamicsPLMPredictor:
             a, b = get_text("proteinAColumn", values), get_text("proteinBColumn", values)
             if not a or not b:
                 raise ValueError("this is a PPI model: proteinAColumn and proteinBColumn are required")
-            df = dplm_run.prepare_query_frame(csv_path, task, protein_a=a, protein_b=b, label_column=label_col)
+            df, label_name = dplm_run.prepare_query_frame(csv_path, task, protein_a=a, protein_b=b, label_column=label_col)
         else:
             s = get_text("sequenceColumn", values)
             if not s:
                 raise ValueError("this is a sequence property model: sequenceColumn is required")
-            df = dplm_run.prepare_query_frame(csv_path, task, sequence=s, label_column=label_col)
+            df, label_name = dplm_run.prepare_query_frame(csv_path, task, sequence=s, label_column=label_col)
 
         k = dplm_run.inference_k(self.metadata, get_text("conformers", values) or None)
         work = Path(os.environ.get("DPLM_WORKDIR") or tempfile.mkdtemp(prefix="dplm-pred-"))
@@ -95,7 +95,7 @@ class DynamicsPLMPredictor:
             a3m_dir = dplm_run.stage_a3m(a3m, work / "msas") if a3m and not conformer_dirs else None
             rows, _info = dplm_run.predict_frame(
                 df, self.metadata, self.weights / "model.pth", work, k_conformers=k,
-                conformer_dirs=conformer_dirs, a3m_dir=a3m_dir, label_column=label_col,
+                conformer_dirs=conformer_dirs, a3m_dir=a3m_dir, label_column=label_name, label_header=label_col,
             )
         finally:
             if not os.environ.get("DPLM_WORKDIR"):

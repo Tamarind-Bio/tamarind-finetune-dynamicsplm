@@ -129,7 +129,7 @@ Models trained by this tool only.
 - **A column you did not select that is called `label`, `sequence`, `sequence_a` or `sequence_b` no longer breaks a run.** The selected
   columns are renamed to those names; an extra column that already had one made two columns of that name (the training frame failed
   on it, and a query could read the wrong one). Now the selected column always wins and the other is set aside as `<name>.1` (the
-  name the built-in's CSV round trip gave it when it came second). One column selected for two roles is refused with a message.
+  name the built-in's CSV round trip gave it when it came second). The label column you pick takes part in the same rename (a label column that is itself called `sequence`, `sequence_a`, `sequence_b` or `label` keeps its data, and the protein columns keep theirs). One column selected for two roles is refused with a message in training; in a query, a `labelColumn` that is also a protein column simply gives predictions without labels.
 - **A query column called `label` that you did not pick as `labelColumn` is ignored.** The built-in's LMDB writer read any column of
   that name as the ground truth (and renaming your chosen column onto it made two), so the query could crash on values that are not
   classes or numbers, or report the unrelated column as the true label. `label` now only ever holds what `labelColumn` names, or 0.

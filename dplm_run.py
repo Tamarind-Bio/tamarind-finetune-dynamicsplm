@@ -93,11 +93,18 @@ def rename_selected(df, **roles: str):
 def prepare_query_frame(csv_path, task: str, *, protein_a: str = "", protein_b: str = "", sequence: str = "",
                         label_column: str = ""):
     """The query CSV of a prediction: required columns present, incomplete rows dropped, selected columns renamed to
-    sequence_a/sequence_b (ppi) or sequence (property). Rows are re-indexed from 0."""
+    sequence_a/sequence_b (ppi) or sequence (property), and the optional label column to `label`. Rows are re-indexed
+    from 0. Returns (frame, label name): the label column is part of the same simultaneous rename as the protein columns
+    (a label column that is itself called `sequence` must not be set aside as a collision and have its name taken by
+    the protein column), so later steps read it as `label`; the name is "" when no usable label column was given (none, or
+    the one column chosen as both a protein column and the label)."""
     required = [protein_a, protein_b] if task == "ppi" else [sequence]
     df = read_label_csv(csv_path, required + ([label_column] if label_column else [])).dropna(subset=required)
-    df = rename_selected(df, sequence_a=protein_a, sequence_b=protein_b) if task == "ppi" else rename_selected(df, sequence=sequence)
-    return df.reset_index(drop=True)
+    roles = {"sequence_a": protein_a, "sequence_b": protein_b} if task == "ppi" else {"sequence": sequence}
+    label_name = "label" if label_column and label_column not in required else ""
+    if label_name:
+        roles["label"] = label_column
+    return rename_selected(df, **roles).reset_index(drop=True), label_name
 
 
 def check_split_column(df, split_column: str) -> dict[str, int]:
@@ -552,10 +559,14 @@ def numeric_labels(column) -> list[float] | None:
 
 
 def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conformers: int,
-                  conformer_dirs: list[Path] | None, a3m_dir: Path | None, label_column: str = "") -> tuple[list[dict], dict]:
+                  conformer_dirs: list[Path] | None, a3m_dir: Path | None, label_column: str = "",
+                  label_header: str = "") -> tuple[list[dict], dict]:
     """run_dynamicsplm.inference(): conformers for the QUERY sequences, an LMDB, then the upstream trainer at 0 epochs.
 
-    `df` already has sequence_a/sequence_b (ppi) or sequence (property) columns. Returns (prediction rows, info)."""
+    `df` already has sequence_a/sequence_b (ppi) or sequence (property) columns. `label_column` names the column of `df`
+    that holds the true labels ("label" after `prepare_query_frame`); `label_header` is the user's own header for it, used
+    only in messages. Returns (prediction rows, info)."""
+    label_header = label_header or label_column
     work.mkdir(parents=True, exist_ok=True)
     out = work / "out"
     out.mkdir(exist_ok=True)
@@ -576,7 +587,7 @@ def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conforme
             df["label"] = provided.map(canon_to_class)
             has_true_labels = True
         else:
-            print(f"[dynamicsplm-inference] labelColumn '{label_column}' outside the model's classes {classes}; "
+            print(f"[dynamicsplm-inference] labelColumn '{label_header}' outside the model's classes {classes}; "
                   "reporting predictions only.", flush=True)
             if label_column == "label" and "label" in df.columns:
                 df = df.drop(columns=["label"])
@@ -585,7 +596,7 @@ def predict_frame(df, metadata: dict, model_pth: Path, work: Path, *, k_conforme
     if label_column and label_column in df.columns and not classes:
         regression_labels = numeric_labels(df[label_column])
         if regression_labels is None:
-            print(f"[dynamicsplm-inference] labelColumn '{label_column}' is not numeric in every row; "
+            print(f"[dynamicsplm-inference] labelColumn '{label_header}' is not numeric in every row; "
                   "reporting predictions only.", flush=True)
             if label_column == "label" and "label" in df.columns:
                 df = df.drop(columns=["label"])
