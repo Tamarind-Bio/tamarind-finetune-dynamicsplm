@@ -37,7 +37,7 @@ The pod has no network, so BioEmu cannot fetch an MSA itself. Supply one of:
 - **`conformerZip`** (recommended for more than a few proteins): a zip of the output folders of BioEmu jobs, one job per
   unique sequence in the CSV, run with *Number of Samples* equal to `conformers` (K). Only the `batch_*.npz` files are read;
   folders and names do not matter, a protein is matched by the sequence stored inside its npz. A flat zip of npz files also
-  works.
+  works, and so does a folder of one sequence's shards with a sub-folder of another's (each group is read on its own, never the other's files).
 - **`msaFiles`**: one `.a3m` per unique sequence (matched by the file's first sequence). BioEmu then runs inside the job for
   each protein, which takes minutes per sequence on a GPU.
 

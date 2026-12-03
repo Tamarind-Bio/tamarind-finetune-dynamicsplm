@@ -387,6 +387,26 @@ def test_flat_zip_is_grouped_by_each_npz_sequence(tmp_path):
     assert {D.parse_npz_query(d) for d in dirs} == set(seqs)
 
 
+def test_a_folder_of_one_sequence_with_a_sub_folder_of_another_keeps_the_two_groups_apart(tmp_path):
+    # Codex 4789083524: the readers glob batch_*.npz recursively, so a group returned as the parent folder also read the child's shards
+    seq_a, seq_b = make_sequences(2)
+    src = tmp_path / "src"
+    write_conformer_npz(src / "job", seq_a)  # src/job/batch_0.npz carries sequence A
+    write_conformer_npz(src / "job" / "nested", seq_b)  # src/job/nested/batch_0.npz carries sequence B
+    zip_path = tmp_path / "nested.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in sorted(src.rglob("*.npz")):
+            zf.write(f, f.relative_to(src).as_posix())
+    dirs = dplm_run.extract_conformer_zip(zip_path, tmp_path / "dest")
+    assert len(dirs) == 2 and {D.parse_npz_query(d) for d in dirs} == {seq_a, seq_b}
+    for d in dirs:
+        shards = sorted(Path(d).glob("**/batch_*.npz"))  # exactly what parse_npz_query and _shp_tensor_from_npz_dir read
+        assert len(shards) == 1 and str(np.load(shards[0], allow_pickle=False)["sequence"]) == D.parse_npz_query(d)
+    again = dplm_run.extract_conformer_zip(zip_path, tmp_path / "dest2")  # the grouping does not depend on the run
+    assert [D.parse_npz_query(d) for d in again] == [D.parse_npz_query(d) for d in dirs]
+    assert [d.name for d in again] == [d.name for d in dirs]
+
+
 def _conformer_zip(tmp_path, name, sequence):
     src = tmp_path / f"src_{name}"
     write_conformer_npz(src / f"job_{name}", sequence)

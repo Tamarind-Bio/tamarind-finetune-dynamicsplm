@@ -334,10 +334,14 @@ def extract_conformer_zip(zip_path: Path, dest: Path) -> list[Path]:
 
 
 def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
-    """One folder per query sequence, for build_conformer_map (which reads the first npz of each folder).
+    """One ISOLATED folder per (folder, query sequence), for build_conformer_map (which reads the first npz of each folder).
 
-    A folder whose npz files all carry one sequence is used as it is (the built-in's layout). A folder that mixes
-    sequences (a flat zip) is split: each npz is linked into a per-sequence folder keyed by its own `sequence`.
+    The npz files are grouped by the folder they were extracted to and, inside a folder that mixes sequences (a flat zip), by the
+    sequence each npz carries. Every group is then linked into a folder of its own under `dest/_by_sequence/<n>`, numbered in the
+    order of the sorted paths (deterministic). The readers (parse_npz_query, _shp_tensor_from_npz_dir) glob `**/batch_*.npz`, so
+    returning the extracted folders themselves would let a folder that holds one sequence's shards and a sub-folder that holds
+    another's overlap: the parent's group would read the child's shards as its own conformers. The extracted tree is left as it
+    is; the group folders hold hard links to its files (a copy where the filesystem refuses a link), so no space is used twice.
     """
     import numpy as np
 
@@ -345,7 +349,7 @@ def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
     for f in npz:
         by_dir.setdefault(f.parent, []).append(f)
     out: list[Path] = []
-    split_root = dest / "_by_sequence"
+    stage_root = dest / "_by_sequence"
     for folder, files in by_dir.items():
         seqs: dict[str, list[Path]] = {}
         for f in files:
@@ -355,14 +359,14 @@ def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
             except Exception:  # noqa: BLE001
                 key = ""
             seqs.setdefault(key, []).append(f)
-        if len(seqs) <= 1:
-            out.append(folder)
-            continue
-        for i, (key, group) in enumerate(sorted(seqs.items())):
-            target = split_root / f"{abs(hash(str(folder)))}_{i}"
+        for _key, group in sorted(seqs.items()):
+            target = stage_root / f"{len(out):05d}"
             target.mkdir(parents=True, exist_ok=True)
             for f in group:
-                shutil.copy2(f, target / f.name)
+                try:
+                    os.link(f, target / f.name)
+                except OSError:
+                    shutil.copy2(f, target / f.name)
             out.append(target)
     return out
 
