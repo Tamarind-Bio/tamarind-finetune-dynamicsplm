@@ -90,7 +90,7 @@ splits). With `validationSplit` 0 and no split column, train, validation and tes
 (`model.json`). Output `predictions.csv`: the built-in wrote a headerless tab-separated file; the columns it implied are now
 named. PPI: `name_1, name_2, prob_0, prob_1, label`; classification: `name, prob_0 ... prob_{k-1}, label, predicted_class`;
 regression: `name, protein_type, prediction, label`; every row also has `score` (PPI: `prob_1`, classification: the predicted
-class's probability, regression: the prediction) and the input sequence(s). `label` is 0 unless you give a `labelColumn`.
+class's probability, regression: the prediction) and the input sequence(s). `label` is 0 unless you give a `labelColumn`; for a classifier it is the class's position in the model's class list (`label_classes` in `model.json`, as in the built-in), and `predicted_class` gives the predicted class by name.
 Models trained by this tool only.
 
 ## Differences from the built-in Tamarind tool
@@ -121,6 +121,9 @@ Models trained by this tool only.
   logged at) stayed with the earlier one and the final test described other weights. It now tests `is not None`. Any other run is
   untouched; whether an exact 0.0 occurs in practice was not measured (a zero MSE needs bit-exact predictions; a zero accuracy is
   easiest on a tiny validation set).
+- **Each trainer run starts from an empty `test_predictions.csv`.** The vendored trainer opens that file in append mode, so a work folder
+  reused between two runs (`DPLM_WORKDIR`) made the second run return the first run's rows as well (or fail the row-count check).
+  The file is removed before the trainer starts, for training and for serving.
 - **A regression model carries a numeric `labelColumn` into `label`.** The built-in said the label column was "not supported for this
   model", ignored it and wrote the placeholder 0 for every row, which reads like a true target of 0. Now, when every row of the
   column is a finite number, `label` holds those numbers exactly as given; otherwise the run says so and `label` stays 0.

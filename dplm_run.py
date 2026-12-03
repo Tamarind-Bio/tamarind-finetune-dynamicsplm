@@ -326,6 +326,12 @@ def run_trainer(yaml_path: Path) -> None:
             config.setting.os_environ[k] = os.environ[k]
     if config.setting.os_environ.NODE_RANK != 0:
         config.Trainer.logger = False
+    # The trainer OPENS test_predictions.csv IN APPEND MODE (every model's loss_func), so a folder reused between two runs
+    # (DPLM_WORKDIR, or a served predictor handling a second request there) would return the first run's rows too. Start
+    # every run from an empty file; both the training and the serving path come through here.
+    result_path = config.model.get("test_result_path")
+    if result_path:
+        Path(result_path).unlink(missing_ok=True)
     training.run(config)
 
 

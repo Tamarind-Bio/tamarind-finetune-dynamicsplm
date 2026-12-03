@@ -153,6 +153,39 @@ def test_a_regression_model_carries_numeric_labels_into_the_label_column(tmp_pat
         assert [r["label"] for r in rows] == expected and info["has_true_labels"]
 
 
+def test_a_work_folder_reused_between_two_requests_returns_only_the_last_requests_rows(tmp_path, monkeypatch):
+    # the real trainer opens test_predictions.csv in append mode; the fake one here does the same, through the real run_trainer
+    import types
+
+    import dplm_run
+
+    calls = {"n": 0}
+
+    def fake_run(config):
+        calls["n"] += 1
+        with open(config.model.test_result_path, "a") as w:
+            for i in range(3):
+                w.write(f"row_{i}\tunknown\t{calls['n'] * 10 + i}.0\t0.0\n")
+
+    monkeypatch.setattr(dplm_run, "_load_training_module", lambda: types.SimpleNamespace(setup_seed=lambda seed: None, run=fake_run))
+    monkeypatch.setattr(dplm_run, "build_shp_map_for", lambda *a, **k: {})
+    monkeypatch.setattr(dplm_run, "require_full_coverage", lambda *a, **k: None)
+    monkeypatch.setattr(dplm_run.D, "write_property_lmdb", lambda *a, **k: None)
+
+    def emit_yaml(*, out_path, out_dir, **kwargs):
+        out_path.write_text(f"setting:\n  seed: 0\n  os_environ:\n    NODE_RANK: 0\nTrainer: {{}}\nmodel:\n  save_path: x\n"
+                            f"  test_result_path: {out_dir / 'test_predictions.csv'}\n")
+        return out_path
+
+    monkeypatch.setattr(dplm_run.D, "emit_training_yaml", emit_yaml)
+    df = pd.DataFrame({"sequence": ["AAAA", "CCCC", "DDDD"]})
+    work = tmp_path / "work"  # the same folder both times, as with DPLM_WORKDIR set
+    for call in (1, 2):
+        rows, _ = dplm_run.predict_frame(df, {"task": "property"}, tmp_path / "model.pth", work, k_conformers=1,
+                                         conformer_dirs=None, a3m_dir=None)
+        assert [r["prediction"] for r in rows] == [call * 10.0, call * 10.0 + 1, call * 10.0 + 2]
+
+
 def test_a_regression_model_without_a_label_column_reports_the_placeholder(tmp_path, monkeypatch):
     df = pd.DataFrame({"sequence": ["AAAA", "CCCC"], "y": [1.0, 2.0]})
     rows, info, _ = _predict_regression_frame(tmp_path, monkeypatch, df, "")
