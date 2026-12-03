@@ -1058,10 +1058,17 @@ def emit_training_yaml(
                 "WANDB_API_KEY": None,
                 "WANDB_RUN_ID": None,
                 "CUDA_VISIBLE_DEVICES": "0",
-                "MASTER_ADDR": "localhost",
+                "MASTER_ADDR": "127.0.0.1",
                 "MASTER_PORT": 48528,
                 "WORLD_SIZE": 1,
                 "NODE_RANK": 0,
+                # The trainer is one process, but the vendored models need a process group (abstract_model.py calls
+                # dist.get_rank() when it saves). The group is gloo over the loopback interface: NCCL's bootstrap died at the
+                # first collective inside the platform's sandbox ("Net : Connect to <address> failed : Software caused connection
+                # abort", staging jobs dplm-sweep-1 and dplm-sweep-2), and gloo's default interface choice warns "Unable to
+                # resolve hostname to a (local) address" before it falls back to loopback. An environment that already sets
+                # one of these wins (see run_trainer).
+                "GLOO_SOCKET_IFNAME": "lo",
             },
         },
         "model": {
@@ -1083,7 +1090,7 @@ def emit_training_yaml(
         "Trainer": {
             "max_epochs": epochs,
             "log_every_n_steps": 1,
-            "strategy": {"find_unused_parameters": True},
+            "strategy": {"find_unused_parameters": True, "process_group_backend": "gloo"},
             "logger": False,
             "enable_checkpointing": False,
             "val_check_interval": 0.5,
