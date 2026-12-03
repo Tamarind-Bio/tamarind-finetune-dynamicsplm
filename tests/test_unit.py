@@ -472,6 +472,31 @@ def test_every_chosen_column_wins_and_every_unselected_collision_is_set_aside_in
     _expected_frame(df, {r: h for r, h in headers.items() if r != "split"}, extra)
 
 
+def _required_cases():
+    """(task, form field, canonical name) for every column field a task needs, taken from the one list: the sequence fields
+    that apply to the task, and `label` (needed to train, optional to predict)."""
+    return [(task, field, canonical) for task, names in dplm_run.TASK_COLUMNS.items()
+            for field, (canonical, _) in dplm_run.COLUMN_FIELDS.items() if canonical in names and canonical != "split"]
+
+
+@pytest.mark.parametrize("task,field,canonical", _required_cases())
+def test_a_column_field_the_task_needs_is_required_with_a_message_in_training_and_in_a_query(tmp_path, task, field, canonical):
+    # these inputs are optional in config.json (which of them apply depends on the task), so a submission can omit one:
+    # it used to be accepted with the label alone and fail later on a missing canonical column
+    roles = [r for r in TASK_ROLES[task] if r != "split"]
+    csv = _matrix_csv(tmp_path / "t.csv", task, {r: NEUTRAL[r] for r in roles}, None)
+    headers = {FIELD_OF[r]: NEUTRAL[r] for r in roles if FIELD_OF[r] != field}
+    params = {attr: headers.get(f, "") for f, (_, attr) in dplm_run.COLUMN_FIELDS.items()}
+    with pytest.raises(dplm_run.InputError, match=field):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(task=task, csv_path=csv, **params))
+    if canonical == "label":  # a prediction does not need labels
+        df, label_name = dplm_run.prepare_query_frame(csv, task, headers)
+        assert label_name == "" and len(df) == 12
+    else:
+        with pytest.raises(dplm_run.InputError, match=field):
+            dplm_run.prepare_query_frame(csv, task, headers)
+
+
 def test_a_label_column_that_is_also_the_protein_column_gives_predictions_without_labels(tmp_path, monkeypatch):
     csv = tmp_path / "q.csv"
     csv.write_text("sq\n" + "\n".join("DDDD" for _ in range(3)) + "\n")

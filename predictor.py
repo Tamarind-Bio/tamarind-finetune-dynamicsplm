@@ -75,10 +75,6 @@ class DynamicsPLMPredictor:
             raise FileNotFoundError("no input CSV: the csvFile input was not supplied")
 
         headers = {field: get_text(field, values) for field in dplm_run.PREDICT_COLUMN_FIELDS}
-        if task == "ppi" and not (headers["proteinAColumn"] and headers["proteinBColumn"]):
-            raise ValueError("this is a PPI model: proteinAColumn and proteinBColumn are required")
-        if task != "ppi" and not headers["sequenceColumn"]:
-            raise ValueError("this is a sequence property model: sequenceColumn is required")
         label_col = headers["labelColumn"]
         df, label_name = dplm_run.prepare_query_frame(csv_path, task, headers)
 

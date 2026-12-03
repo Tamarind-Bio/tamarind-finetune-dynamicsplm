@@ -72,6 +72,19 @@ COLUMN_FIELDS = {
 # which canonical names each task reads, and which column fields the predictor declares (it has no split column)
 TASK_COLUMNS = {"ppi": ("sequence_a", "sequence_b", "label", "split"), "property": ("sequence", "label", "split")}
 PREDICT_COLUMN_FIELDS = ("labelColumn", "proteinAColumn", "proteinBColumn", "sequenceColumn")
+# The columns every use of a task needs. The form marks the sequence fields optional only because WHICH of them apply depends on
+# the task, so a submission can leave a needed one out; training also needs `label`, a prediction does not.
+DATA_COLUMNS = {"ppi": ("sequence_a", "sequence_b"), "property": ("sequence",)}
+
+
+def require_columns(task: str, headers: dict[str, str], *, label: bool) -> None:
+    """Refuse a submission that leaves out a column field its task needs, with the field names, instead of reading the CSV
+    with fewer columns and failing later on a missing canonical column. Driven by COLUMN_FIELDS."""
+    needed = (*DATA_COLUMNS[task], *(("label",) if label else ()))
+    missing = [field for field, (canonical, _) in COLUMN_FIELDS.items() if canonical in needed and not headers.get(field)]
+    if missing:
+        raise InputError(f"The {task} task needs the CSV header of each of these columns, and {', '.join(missing)} "
+                         f"{'is' if len(missing) == 1 else 'are'} empty. Fill in the setting(s) with the column name(s) in your CSV.")
 
 
 def chosen_columns(task: str, headers: dict[str, str]) -> dict[str, str]:
@@ -119,6 +132,7 @@ def prepare_query_frame(csv_path, task: str, headers: dict[str, str]):
     to its canonical name (sequence_a/sequence_b or sequence, label, split) in ONE simultaneous rename. `headers` maps form
     field -> header. Returns (frame, label name): "label" when a label column was given, else "". One column chosen as
     both a protein column and the label gives predictions without labels (as before) rather than an error."""
+    require_columns(task, headers, label=False)
     roles = chosen_columns(task, headers)
     data = [header for canonical, header in roles.items() if canonical not in ("label", "split")]
     if roles.get("label") in data:
@@ -219,6 +233,7 @@ def prepare_training_frame(p: TrainParams):
         raise InputError(f"Unknown task mode for dynamicsplm-finetune: '{p.task}'. Expected 'ppi' or 'property'.")
     # every column the user chose, in ONE simultaneous rename (see COLUMN_FIELDS): the split column included, so one that is
     # itself called `label` or `sequence_a` keeps its data and the data columns keep theirs
+    require_columns(p.task, training_headers(p), label=True)
     roles = chosen_columns(p.task, training_headers(p))
     required = [header for canonical, header in roles.items() if canonical != "split"]
     df = read_label_csv(p.csv_path, required).dropna(subset=required)

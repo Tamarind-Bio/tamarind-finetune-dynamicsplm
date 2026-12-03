@@ -128,6 +128,10 @@ Models trained by this tool only.
   The file is removed before the trainer starts, for training and for serving. The same goes for the staged conformers and MSAs (read
   with a recursive glob, so a leftover file from an earlier request could stand in for a sequence this request did not supply) and
   for an LMDB path written twice: each is emptied or replaced first.
+- **A column setting the task needs but the form leaves optional is required, with a message.** The protein columns (PPI), the sequence
+  column (property) and, for training, the label column are optional in the form only because which ones apply depends on the task; a
+  submission that left one out was read with the label alone and failed later on a missing column. It now names the empty setting(s) up
+  front, in training and in a prediction (a prediction does not need a label column).
 - **A column you did not select that is called `label`, `split`, `sequence`, `sequence_a` or `sequence_b` no longer breaks a run.** The selected
   columns are renamed to those names; an extra column that already had one made two columns of that name (the training frame failed
   on it, and a query could read the wrong one). Now the selected column always wins and the other is set aside as `<name>.1` (the
