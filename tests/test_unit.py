@@ -185,6 +185,25 @@ def test_training_frame_checks(tmp_path):
     with pytest.raises(dplm_run.InputError, match="only one distinct value"):
         dplm_run.prepare_training_frame(dplm_run.TrainParams(
             task="property", csv_path=one_class_prop, label_column="y", sequence_column="s"))
+    # an explicit split column that leaves a class out of train is refused (PPI and property classification); a split that covers
+    # every class in train is accepted
+    uneven = tmp_path / "uneven.csv"
+    uneven.write_text("a,b,y,s\n" + "\n".join(
+        ["AAAA,CCCC,0,train" for _ in range(4)] + ["AAAA,CCCC,0,val", "AAAA,CCCC,1,val", "AAAA,CCCC,0,test", "AAAA,CCCC,1,test"]) + "\n")
+    with pytest.raises(dplm_run.InputError, match=r"hold no example of class\(es\) \['1'\]"):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(
+            task="ppi", csv_path=uneven, label_column="y", protein_a_column="a", protein_b_column="b", split_column="s"))
+    uneven_prop = tmp_path / "uneven_prop.csv"
+    uneven_prop.write_text("q,y,s\n" + "\n".join(
+        ["AAAA,cat,train" for _ in range(4)] + ["AAAA,cat,val", "AAAA,dog,val", "AAAA,cat,test", "AAAA,dog,test"]) + "\n")
+    with pytest.raises(dplm_run.InputError, match=r"hold no example of class\(es\) \['dog'\]"):
+        dplm_run.prepare_training_frame(dplm_run.TrainParams(
+            task="property", csv_path=uneven_prop, label_column="y", sequence_column="q", split_column="s"))
+    covered = tmp_path / "covered.csv"
+    covered.write_text("a,b,y,s\n" + "\n".join(
+        ["AAAA,CCCC,0,train", "AAAA,CCCC,1,train", "AAAA,CCCC,0,val", "AAAA,CCCC,1,val", "AAAA,CCCC,0,test", "AAAA,CCCC,1,test"]) + "\n")
+    assert len(dplm_run.prepare_training_frame(dplm_run.TrainParams(
+        task="ppi", csv_path=covered, label_column="y", protein_a_column="a", protein_b_column="b", split_column="s"))) == 6
     # a constant NON-integer label is regression, not one class: still accepted
     constant_regression = tmp_path / "constant_regression.csv"
     constant_regression.write_text("s,y\n" + "\n".join("AAAA,0.5" for _ in range(8)) + "\n")

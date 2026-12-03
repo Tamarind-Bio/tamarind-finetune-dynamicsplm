@@ -108,6 +108,23 @@ def require_two_classes(values, label_column: str) -> None:
         )
 
 
+def require_split_train_covers_classes(df, classes, split_column: str, label_column: str) -> None:
+    """With the user's own split column, the train rows must hold every class.
+
+    `check_split_column` only needs each of train, val and test to have a row; a split that puts one class entirely in val or
+    test passes it and would train a classifier that has never seen that class while still reporting held-out metrics. The
+    fraction splits are stratified per class, so only this path needs the check. Raised before any conformer work.
+    """
+    train, _, _ = D.column_split(df, split_column)
+    present = {str(v) for v in train["label"]}
+    missing = [str(c) for c in classes if str(c) not in present]
+    if missing:
+        raise InputError(
+            f"The rows the split column '{split_column}' assigns to train hold no example of class(es) {missing} of the label "
+            f"column '{label_column}'. Every class needs rows in train, or the model cannot learn it."
+        )
+
+
 def prepare_training_frame(p: TrainParams):
     """get_inputs.dynamicsplm_finetune: read, drop incomplete rows, rename to sequence_a/_b/sequence + label."""
     if not p.split_column and p.test_split > 0 and p.validation_split <= 0:
@@ -136,6 +153,8 @@ def prepare_training_frame(p: TrainParams):
                 f"'{p.label_column}' column has {len(distinct)} distinct values: {distinct[:10]}. Reduce the label "
                 "column to two classes, or use the Sequence Property task for multi-class."
             )
+        if p.split_column:
+            require_split_train_covers_classes(df, distinct, p.split_column, p.label_column)
     elif p.task == "property":
         required = [p.sequence_column, p.label_column]
         df = read_label_csv(p.csv_path, required).dropna(subset=required)
@@ -145,6 +164,8 @@ def prepare_training_frame(p: TrainParams):
             require_two_classes(classes, p.label_column)
         if p.split_column:
             check_split_column(df, p.split_column)
+            if kind == "classification":
+                require_split_train_covers_classes(df, classes, p.split_column, p.label_column)
     else:
         raise InputError(f"Unknown task mode for dynamicsplm-finetune: '{p.task}'. Expected 'ppi' or 'property'.")
     return df.reset_index(drop=True)

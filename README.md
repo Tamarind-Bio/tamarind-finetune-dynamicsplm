@@ -112,6 +112,8 @@ Models trained by this tool only.
 - **No PPI embedding export.** The built-in wrote `dynamicsplm_per_protein_embeddings.npz` and
   `dynamicsplm_per_pair_embeddings.npz` after a PPI run; they are not part of the model and are not ported.
 - **The `task` input is called `taskType`.** A custom tool that serves its models cannot have a setting named `task` (nor `model`, `modelId`, `baseModel` or `trainingJob`): the platform reads a submit that sets one as attaching a finetuned model. Same dropdown, same options.
+- **A split column that leaves a class out of the train rows is refused up front** (before any conformer work), instead of training a classifier that
+  never saw that class and still reporting held-out metrics.
 - **A label column with a single class is refused up front** (before any conformer work), instead of failing after the conformer
   pre-pass (property) or training on a one-class set (PPI).
 - Inputs: a CSV file input plus text inputs for the column names (custom tools have no column picker). `conformerFiles`
