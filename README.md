@@ -38,7 +38,7 @@ The pod has no network, so BioEmu cannot fetch an MSA itself. Supply one of:
   unique sequence in the CSV, run with *Number of Samples* equal to `conformers` (K). Only the `batch_*.npz` files are read;
   folders and names do not matter, a protein is matched by the sequence stored inside its npz. A flat zip of npz files also
   works.
-- **`a3mFiles`**: one `.a3m` per unique sequence (matched by the file's first sequence). BioEmu then runs inside the job for
+- **`msaFiles`**: one `.a3m` per unique sequence (matched by the file's first sequence). BioEmu then runs inside the job for
   each protein, which takes minutes per sequence on a GPU.
 
 If both are given the zip is used.
@@ -49,7 +49,7 @@ If both are given the zip is used.
 |---|---|---|---|
 | `taskType` | input (dropdown) | `ppi` | `ppi` or `property` |
 | `csvFile`, `labelColumn`, `proteinAColumn`, `proteinBColumn`, `sequenceColumn`, `splitColumn` | inputs | | see above |
-| `conformerZip`, `a3mFiles` | inputs (files) | | see above |
+| `conformerZip`, `msaFiles` | inputs (files) | | see above |
 | `epochs` | hyperparameter (int, 1 to 20) | 20 | training epochs |
 | `learningRate` | hyperparameter (float) | 2e-5 | AdamW learning rate (constant) |
 | `conformers` | hyperparameter (int, min 1) | 10 | K, conformers per protein; also stored with the model |
@@ -87,7 +87,7 @@ splits). With `validationSplit` 0 and no split column, train, validation and tes
 
 ## Serving the model
 
-`@tm.predictor`: inputs `csvFile`, the column names, `conformerZip` or `a3mFiles` for the query sequences, optional
+`@tm.predictor`: inputs `csvFile`, the column names, `conformerZip` or `msaFiles` for the query sequences, optional
 `conformers` (default: the K the model was trained with) and `labelColumn`. The task and class list come from the model
 (`model.json`). Output `predictions.csv`: the built-in wrote a headerless tab-separated file; the columns it implied are now
 named. PPI: `name_1, name_2, prob_0, prob_1, label`; classification: `name, prob_0 ... prob_{k-1}, label, predicted_class`;
@@ -99,7 +99,10 @@ Models trained by this tool only.
 
 - **BioEmu conformers come from a zip you upload (`conformerZip`)**, not from another job's output folder (`conformerFiles`).
   The custom-tool input vocabulary has no input that names another job's output folder. Download the BioEmu job outputs, zip
-  them, upload. Matching by the sequence inside each npz is unchanged. `a3mFiles` is unchanged.
+  them, upload. Matching by the sequence inside each npz is unchanged.
+- **The MSA input is called `msaFiles`, not `a3mFiles`** (training and prediction). `a3mFiles` is a name the platform reserves for every custom tool: a job that carries it goes
+  through the platform's own MSA staging (`stage_custom_msas`), which needs a `sequence` setting to match the files to, and a training or prediction job of this tool has
+  none, so it refuses the job before the tool starts (found on staging for the boltz-affinity tool, 2026-12-03). The files are matched by their query sequence as before.
 - **Epochs are capped at 20** (the default; the form had no cap). The built-in had no time limit and its own notes put a
   ~10,000-row PPI run (20 epochs) under a day and a ~42,000-row run at about 70 hours; a custom tool is limited to 24 hours.
   Extrapolating those two numbers, a 20-epoch run fits in 24 hours for roughly 14,000 rows or fewer; for larger tables lower

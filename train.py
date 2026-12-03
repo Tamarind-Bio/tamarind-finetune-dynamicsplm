@@ -63,7 +63,7 @@ def main():
         test_split=float(hp["testSplit"]),
         class_weighting=str(hp["classWeighting"]).lower(),
         conformer_zip=zips,
-        a3m_files=resolve_file_list("a3mFiles"),
+        a3m_files=resolve_file_list("msaFiles"),
     )
     if not params.label_column:
         raise ValueError("labelColumn is required (the CSV header of the label column)")

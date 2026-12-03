@@ -4,7 +4,7 @@
 # Every declared input has a fallback here; train.py reads them from the environment.
 set -euo pipefail
 cd /app
-for name in taskType csvFile labelColumn proteinAColumn proteinBColumn sequenceColumn splitColumn conformerZip a3mFiles; do
+for name in taskType csvFile labelColumn proteinAColumn proteinBColumn sequenceColumn splitColumn conformerZip msaFiles; do
   export "$name=${!name:-}"
 done
 export taskType="${taskType:-ppi}"

@@ -26,7 +26,7 @@
     {"name": "conformerZip", "type": "file", "extension": ["zip"], "required": false,
      "displayName": "Precomputed BioEmu Conformers (zip)",
      "descr": "A zip of BioEmu job outputs (their batch_*.npz files), one BioEmu job per unique sequence in the CSV, matched by sequence so names and order do not matter. Run BioEmu with Number of Samples equal to Conformers (K). Provide this or the MSAs below."},
-    {"name": "a3mFiles", "type": "file", "extension": ["a3m"], "list": true, "required": false,
+    {"name": "msaFiles", "type": "file", "extension": ["a3m"], "list": true, "required": false,
      "displayName": "Precomputed MSAs (one a3m per unique CSV sequence)",
      "descr": "Used when no conformer zip is given: BioEmu runs inline on these. One .a3m per unique sequence in the CSV, matched by the a3m's query sequence."}
   ]

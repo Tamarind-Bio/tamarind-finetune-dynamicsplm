@@ -774,8 +774,19 @@ def test_predictor_inputs_avoid_the_names_the_platform_stamps_on_a_prediction_jo
 def test_conformer_files_input_became_a_zip_and_a3m_stays_a_list():
     config = json.loads((ROOT / "config.json").read_text())
     names = {i["name"]: i for i in config["inputs"]}
-    assert names["conformerZip"]["extension"] == ["zip"] and names["a3mFiles"]["list"] is True
+    assert names["conformerZip"]["extension"] == ["zip"] and names["msaFiles"]["list"] is True
     assert "conformerFiles" not in names
+
+
+def test_no_input_uses_a3mfiles_the_name_the_platform_reserves_for_its_msa_staging():
+    """Staging 2026-12-03 (boltz-affinity): a custom tool's job that carries `a3mFiles` goes through the platform's MSA staging
+    (tamarind-utils get_inputs.stage_custom_msas), which refuses it without a `sequence` setting. Neither this tool's training job nor its
+    prediction job has one, so the MSA input is `msaFiles` in config.json, the training run and the predictor."""
+    config_names = {i["name"] for i in json.loads((ROOT / "config.json").read_text())["inputs"]}
+    predictor_names = {i["name"] for i in _decorator_kwargs("predictor.py", "predictor")["inputs"]}
+    assert "a3mFiles" not in config_names | predictor_names
+    assert "msaFiles" in config_names and "msaFiles" in predictor_names
+    assert "a3mFiles" not in (ROOT / "run.sh").read_text() and "a3mFiles" not in (ROOT / "train.py").read_text()
 
 
 def test_vocab_is_read_lazily_not_at_import(tmp_path, monkeypatch):

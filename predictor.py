@@ -43,7 +43,7 @@ from job_inputs import get_text, read_inputs_json, resolve_file, resolve_file_li
          "displayName": "Sequence Column", "descr": "Sequence property models: header of the protein sequence column"},
         {"name": "conformerZip", "type": "file", "extension": ["zip"], "required": False,
          "displayName": "Precomputed BioEmu Conformers (zip)", "descr": "A zip of BioEmu job outputs (batch_*.npz), one job per unique sequence in the CSV, matched by sequence. Provide this or the MSAs."},
-        {"name": "a3mFiles", "type": "file", "extension": ["a3m"], "list": True, "required": False,
+        {"name": "msaFiles", "type": "file", "extension": ["a3m"], "list": True, "required": False,
          "displayName": "Precomputed MSAs (one a3m per unique CSV sequence)", "descr": "Used when no conformer zip is given: BioEmu runs on these. Matched by the a3m's query sequence."},
         {"name": "conformers", "type": "number", "lowerBound": 1, "required": False,
          "displayName": "Conformers per Protein (K)", "descr": "Leave blank to use the K the model was trained with"},
@@ -82,7 +82,7 @@ class DynamicsPLMPredictor:
         work = Path(os.environ.get("DPLM_WORKDIR") or tempfile.mkdtemp(prefix="dplm-pred-"))
         try:
             zip_path = resolve_file("conformerZip", values, extensions=("zip",))
-            a3m = resolve_file_list("a3mFiles", values)
+            a3m = resolve_file_list("msaFiles", values)
             conformer_dirs = dplm_run.extract_conformer_zip(zip_path, work / "conformers") if zip_path else None
             a3m_dir = dplm_run.stage_a3m(a3m, work / "msas") if a3m and not conformer_dirs else None
             rows, _info = dplm_run.predict_frame(
