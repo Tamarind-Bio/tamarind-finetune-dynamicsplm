@@ -119,7 +119,7 @@ class DynamicPLMPPIModel(SaprotBaseModel):
 
     def test_epoch_end(self, outputs):
         log_dict = self.get_log_dict("test")
-        log_dict["test_loss"] = torch.cat(self.all_gather(outputs), dim=-1).mean()
+        log_dict["test_loss"] = self.mean_over_ranks(outputs)
 
         print(log_dict)
         self.log_info(log_dict)
@@ -128,7 +128,7 @@ class DynamicPLMPPIModel(SaprotBaseModel):
 
     def validation_epoch_end(self, outputs):
         log_dict = self.get_log_dict("valid")
-        log_dict["valid_loss"] = torch.cat(self.all_gather(outputs), dim=-1).mean()
+        log_dict["valid_loss"] = self.mean_over_ranks(outputs)
 
         self.log_info(log_dict)
         self.reset_metrics("valid")

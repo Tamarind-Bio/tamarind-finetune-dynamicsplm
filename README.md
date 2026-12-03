@@ -134,11 +134,11 @@ Models trained by this tool only.
   The file is removed before the trainer starts, for training and for serving. The same goes for the staged conformers and MSAs (read
   with a recursive glob, so a leftover file from an earlier request could stand in for a sequence this request did not supply) and
   for an LMDB path written twice: each is emptied or replaced first.
-- **The single-process trainer uses a gloo process group over the loopback interface, not NCCL.** The vendored trainer always builds a DDP strategy
-  (`utils/module_loader.py`, and `abstract_model.py` calls `dist.get_rank()`), so a process group is needed even for one GPU. On the platform's pods NCCL's
-  bootstrap died at the first collective ("Net : Connect to <address> failed : Software caused connection abort", on the pod's address and on 127.0.0.1), so the
-  generated config now sets `process_group_backend: gloo`, `MASTER_ADDR=127.0.0.1` and `GLOO_SOCKET_IFNAME=lo`. With one process nothing is exchanged, so the numbers
-  do not change. Gloo's own "Unable to resolve hostname to a (local) address" warning is the pod's hostname not resolving; it falls back to loopback and is harmless.
+- **The single-GPU trainer runs without a process group.** Upstream's trainer always builds a DDP strategy, even for one GPU. On the platform's EKS pods the
+  rendezvous it needs did not work: NCCL's bootstrap died at the first collective ("Net : Connect to <address> failed : Software caused connection abort", on the
+  pod's address and on 127.0.0.1), and a gloo group on 127.0.0.1 never connected its c10d store ("failed to connect ... errno: 110 - Connection timed out").
+  The generated config now has an empty `strategy` block, `utils/module_loader.py` then builds no strategy, and the models' `dist` uses are made safe for that
+  (`dynamicsplm/VENDORED.md`). One device has nothing to synchronise, so training is the same computation.
 - **LMDB files are mapped at their real size.** On the platform's sandbox a mapped file is charged to memory at its full map size, so the 10 TB read map and the
   10 GiB write maps could get the job killed. The writers start a 64 MiB map and double it when LMDB reports it full; the readers map the size of `data.mdb`
   (`dynamicsplm/VENDORED.md`). The rows written are the same.

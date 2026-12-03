@@ -246,7 +246,7 @@ class AbstractModel(pl.LightningModule):
             dir = os.path.dirname(self.save_path)
             os.makedirs(dir, exist_ok=True)
             
-            if dist.get_rank() == 0:
+            if not dist.is_initialized() or dist.get_rank() == 0:  # Tamarind: no process group for a single device; VENDORED.md
                 # save the best checkpoint
                 best_value = getattr(self, f"best_value", None)
                 if best_value is not None:  # Tamarind: upstream's `if best_value:` read an exact 0.0 as unset; VENDORED.md
@@ -258,6 +258,12 @@ class AbstractModel(pl.LightningModule):
                     setattr(self, "best_value", now_value)
                     self.save_checkpoint(save_info)
     
+    def mean_over_ranks(self, outputs):
+        """Tamarind patch (VENDORED.md): upstream wrote torch.cat(self.all_gather(outputs), dim=-1).mean() in each model. With no
+        process group all_gather returns each (zero-dimensional) loss unchanged and torch.cat refuses it, so flatten each first;
+        with a group the gathered tensors are flattened into the same elements, and the mean is the same."""
+        return torch.cat([t.reshape(-1) for t in self.all_gather(outputs)], dim=-1).mean()
+
     def reset_metrics(self, stage) -> None:
         """
         Reset metrics for given stage

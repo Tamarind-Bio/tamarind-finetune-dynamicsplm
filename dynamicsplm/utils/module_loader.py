@@ -56,6 +56,10 @@ def load_dataset(config):
 # Initialize strategy
 def load_strategy(config):
     config = copy.deepcopy(config)
+    # Tamarind patch (dynamicsplm/VENDORED.md): an empty strategy block means one device and no process group (None lets Lightning
+    # run the single device directly). Upstream always builds DDPStrategy, even for one GPU.
+    if not config:
+        return None
     if "timeout" in config.keys():
         timeout = int(config.pop('timeout'))
         config["timeout"] = datetime.timedelta(seconds=timeout)
