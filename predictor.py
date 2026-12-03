@@ -74,24 +74,17 @@ class DynamicsPLMPredictor:
         if csv_path is None:
             raise FileNotFoundError("no input CSV: the csvFile input was not supplied")
 
+        label_col = get_text("labelColumn", values)
         if task == "ppi":
             a, b = get_text("proteinAColumn", values), get_text("proteinBColumn", values)
             if not a or not b:
                 raise ValueError("this is a PPI model: proteinAColumn and proteinBColumn are required")
-            required = [a, b]
+            df = dplm_run.prepare_query_frame(csv_path, task, protein_a=a, protein_b=b, label_column=label_col)
         else:
             s = get_text("sequenceColumn", values)
             if not s:
                 raise ValueError("this is a sequence property model: sequenceColumn is required")
-            required = [s]
-        label_col = get_text("labelColumn", values)
-        df = dplm_run.read_label_csv(csv_path, required + ([label_col] if label_col else []))
-        df = df.dropna(subset=required)
-        if task == "ppi":
-            df = df.rename(columns={a: "sequence_a", b: "sequence_b"})
-        else:
-            df = df.rename(columns={s: "sequence"})
-        df = df.reset_index(drop=True)
+            df = dplm_run.prepare_query_frame(csv_path, task, sequence=s, label_column=label_col)
 
         k = dplm_run.inference_k(self.metadata, get_text("conformers", values) or None)
         work = Path(os.environ.get("DPLM_WORKDIR") or tempfile.mkdtemp(prefix="dplm-pred-"))

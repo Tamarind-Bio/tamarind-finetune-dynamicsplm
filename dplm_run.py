@@ -57,6 +57,49 @@ def read_label_csv(path: str | os.PathLike[str], required: list[str]):
     )
 
 
+def rename_selected(df, **roles: str):
+    """Rename the columns the caller selected to the names the rest of the port reads: each keyword is a canonical name
+    (`sequence_a`, `sequence_b`, `sequence`, `label`) and its value the CSV header selected for it.
+
+    The one place every such rename goes through. Any OTHER column of the CSV that already carries a canonical name would sit
+    beside the selected one under the same name, and `df["label"]` is then a two-column frame: the training frame failed on it
+    and the query frame could read the wrong column. Such a column is set aside as `<name>.1` (the name the built-in's CSV
+    round trip gave it when it came second) and carried along, so the selected column is always the one read. One header
+    selected for two roles is refused. A simultaneous rename: a selected column that happens to carry another role's
+    canonical name (a swap) is renamed, not set aside.
+    """
+    chosen: dict[str, str] = {}
+    for canonical, column in roles.items():
+        if column in chosen:
+            raise InputError(
+                f"The column '{column}' is selected for both {chosen[column]} and {canonical}; they must be different columns."
+            )
+        chosen[column] = canonical
+    used = set(df.columns)
+    aside: dict[str, str] = {}
+    for column in df.columns:
+        if column in chosen or column not in roles:
+            continue
+        n = 1
+        while f"{column}.{n}" in used:
+            n += 1
+        aside[column] = f"{column}.{n}"
+        used.add(aside[column])
+        print(f"[dynamicsplm] Column '{column}' is not a selected column but has a name this tool reads: "
+              f"renamed '{aside[column]}', not used as data.", flush=True)
+    return df.rename(columns={**aside, **chosen})
+
+
+def prepare_query_frame(csv_path, task: str, *, protein_a: str = "", protein_b: str = "", sequence: str = "",
+                        label_column: str = ""):
+    """The query CSV of a prediction: required columns present, incomplete rows dropped, selected columns renamed to
+    sequence_a/sequence_b (ppi) or sequence (property). Rows are re-indexed from 0."""
+    required = [protein_a, protein_b] if task == "ppi" else [sequence]
+    df = read_label_csv(csv_path, required + ([label_column] if label_column else [])).dropna(subset=required)
+    df = rename_selected(df, sequence_a=protein_a, sequence_b=protein_b) if task == "ppi" else rename_selected(df, sequence=sequence)
+    return df.reset_index(drop=True)
+
+
 def check_split_column(df, split_column: str) -> dict[str, int]:
     """get_inputs.check_dynamicsplm_split_column"""
     if split_column not in df.columns:
@@ -132,8 +175,7 @@ def prepare_training_frame(p: TrainParams):
     if p.task == "ppi":
         required = [p.protein_a_column, p.protein_b_column, p.label_column]
         df = read_label_csv(p.csv_path, required).dropna(subset=required)
-        df = df.rename(columns={p.protein_a_column: "sequence_a", p.protein_b_column: "sequence_b",
-                                p.label_column: "label"})
+        df = rename_selected(df, sequence_a=p.protein_a_column, sequence_b=p.protein_b_column, label=p.label_column)
         if p.split_column:
             check_split_column(df, p.split_column)
 
@@ -158,7 +200,7 @@ def prepare_training_frame(p: TrainParams):
     elif p.task == "property":
         required = [p.sequence_column, p.label_column]
         df = read_label_csv(p.csv_path, required).dropna(subset=required)
-        df = df.rename(columns={p.sequence_column: "sequence", p.label_column: "label"})
+        df = rename_selected(df, sequence=p.sequence_column, label=p.label_column)
         kind, classes = D.detect_label_schema(df["label"])
         if kind == "classification":
             require_two_classes(classes, p.label_column)

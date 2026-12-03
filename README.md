@@ -126,6 +126,10 @@ Models trained by this tool only.
   The file is removed before the trainer starts, for training and for serving. The same goes for the staged conformers and MSAs (read
   with a recursive glob, so a leftover file from an earlier request could stand in for a sequence this request did not supply) and
   for an LMDB path written twice: each is emptied or replaced first.
+- **A column you did not select that is called `label`, `sequence`, `sequence_a` or `sequence_b` no longer breaks a run.** The selected
+  columns are renamed to those names; an extra column that already had one made two columns of that name (the training frame failed
+  on it, and a query could read the wrong one). Now the selected column always wins and the other is set aside as `<name>.1` (the
+  name the built-in's CSV round trip gave it when it came second). One column selected for two roles is refused with a message.
 - **A query column called `label` that you did not pick as `labelColumn` is ignored.** The built-in's LMDB writer read any column of
   that name as the ground truth (and renaming your chosen column onto it made two), so the query could crash on values that are not
   classes or numbers, or report the unrelated column as the true label. `label` now only ever holds what `labelColumn` names, or 0.
@@ -139,7 +143,10 @@ Models trained by this tool only.
   latest release when the built-in image was built; the built-in downloaded "latest"). The trainer runs in this process
   instead of a subprocess.
 
-Known upstream behaviour kept: the optimizer is built before the structure-embedding layer replaces the word embeddings, so that
+Known upstream behaviour kept: BioEmu's `pos` arrays are in nanometres and are written into the PDB coordinate columns (angstroms) as they
+are (`dplm_data.npz_to_pdb`, the same code as the built-in's and upstream's), so foldseek computes the 3Di tokens, and from them the dynamics
+features, on structures 10 times smaller than the real ones; measured on a 40-residue helix, 32 of 40 tokens differ from those of the
+same structure in angstroms. Training and serving use the same convention. The optimizer is built before the structure-embedding layer replaces the word embeddings, so that
 layer's table (`SHPEmbeddingLayer`, initialised from SaProt's embeddings) is never updated by training; constant learning
 rate, batch size 1, a checkpoint rule on validation accuracy, regression trained with fp16 and only `MeanSquaredError` as a training-time metric, one validation set that picks the model.
 

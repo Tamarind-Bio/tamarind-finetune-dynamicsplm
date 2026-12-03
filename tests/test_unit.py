@@ -333,6 +333,80 @@ def test_no_conformers_and_no_a3m_is_an_error_not_a_network_call(tmp_path):
         dplm_run.build_shp_map_for(["AAAA"], 3, "t", tmp_path, conformer_dirs=None, a3m_dir=None)
 
 
+def _csv_with_extra_column(path, columns, extra, position, n=12):
+    """The listed columns plus one more called `extra`, before or after them; every column holds data of its own."""
+    names = list(columns)
+    names.insert(0 if position == "before" else len(names), extra)
+    values = {"pa": lambda i: "AAAA", "pb": lambda i: "CCCC", "sq": lambda i: "DDDD", "y": lambda i: i % 2, extra: lambda i: f"x{i}"}
+    values["yr"] = lambda i: 0.5 + i
+    path.write_text("\n".join([",".join(names)] + [",".join(str(values[c](i)) for c in names) for i in range(n)]) + "\n")
+    return path
+
+
+@pytest.mark.parametrize("position", ["before", "after"])
+@pytest.mark.parametrize("task,extra", [("ppi", "label"), ("ppi", "sequence_a"), ("ppi", "sequence_b"),
+                                        ("property", "label"), ("property", "sequence")])
+def test_a_column_that_was_not_selected_but_has_a_name_the_port_reads_is_set_aside(tmp_path, task, extra, position):
+    # df["label"] used to be a two-column frame (the training frame failed on it)
+    if task == "ppi":
+        csv = _csv_with_extra_column(tmp_path / "t.csv", ["pa", "pb", "y"], extra, position)
+        p = dplm_run.TrainParams(task="ppi", csv_path=csv, label_column="y", protein_a_column="pa", protein_b_column="pb")
+    else:
+        csv = _csv_with_extra_column(tmp_path / "t.csv", ["sq", "yr"], extra, position)
+        p = dplm_run.TrainParams(task="property", csv_path=csv, label_column="yr", sequence_column="sq")
+    df = dplm_run.prepare_training_frame(p)
+    assert list(df.columns).count("label") == 1 and list(df.columns).count(extra) == 1
+    if task == "ppi":
+        assert set(df["sequence_a"]) == {"AAAA"} and set(df["sequence_b"]) == {"CCCC"} and set(df["label"]) == {"0", "1"}
+    else:
+        assert set(df["sequence"]) == {"DDDD"} and sorted(df["label"]) == [0.5 + i for i in range(12)]
+    assert list(df[f"{extra}.1"]) == [f"x{i}" for i in range(12)]  # carried, never read as data
+
+
+@pytest.mark.parametrize("position", ["before", "after"])
+@pytest.mark.parametrize("task,extra", [("ppi", "sequence_a"), ("ppi", "sequence_b"), ("property", "sequence")])
+def test_the_query_frame_reads_the_selected_columns_even_when_another_has_a_canonical_name(tmp_path, task, extra, position):
+    if task == "ppi":
+        csv = _csv_with_extra_column(tmp_path / "q.csv", ["pa", "pb"], extra, position)
+        df = dplm_run.prepare_query_frame(csv, "ppi", protein_a="pa", protein_b="pb")
+        assert set(df["sequence_a"]) == {"AAAA"} and set(df["sequence_b"]) == {"CCCC"}
+    else:
+        csv = _csv_with_extra_column(tmp_path / "q.csv", ["sq"], extra, position)
+        df = dplm_run.prepare_query_frame(csv, "property", sequence="sq")
+        assert set(df["sequence"]) == {"DDDD"}
+    assert list(df.columns).count(extra) == 1 and list(df[f"{extra}.1"]) == [f"x{i}" for i in range(12)]
+
+
+@pytest.mark.parametrize("task,extra,columns", [("ppi", "sequence_b", {"proteinAColumn": "pa", "proteinBColumn": "pb"}),
+                                                ("property", "sequence", {"sequenceColumn": "sq"})])
+def test_the_predictor_hands_the_trainer_the_selected_columns_not_a_same_named_one(tmp_path, monkeypatch, task, extra, columns):
+    import predictor
+
+    csv = _csv_with_extra_column(tmp_path / "q.csv", ["pa", "pb"] if task == "ppi" else ["sq"], extra, "before")
+    seen = {}
+
+    def fake_predict_frame(df, metadata, model_pth, work, **kwargs):
+        seen["df"] = df.copy()
+        return [{} for _ in range(len(df))], {}
+
+    monkeypatch.setattr(dplm_run, "predict_frame", fake_predict_frame)
+    model = predictor.DynamicsPLMPredictor()
+    model.metadata, model.weights = {"task": task}, tmp_path
+    rows = model.predict({"csvFile": str(csv), **columns})
+    df = seen["df"]
+    assert len(rows) == 12 and list(df.columns).count(extra) == 1
+    selected = {"sequence_a": "AAAA", "sequence_b": "CCCC"} if task == "ppi" else {"sequence": "DDDD"}
+    for name, value in selected.items():
+        assert set(df[name]) == {value} and set(rows_value[name] for rows_value in rows) == {value}
+
+
+def test_one_column_selected_for_two_roles_is_refused_with_a_message(tmp_path):
+    csv = _csv_with_extra_column(tmp_path / "t.csv", ["pa", "pb", "y"], "other", "after")
+    p = dplm_run.TrainParams(task="ppi", csv_path=csv, label_column="y", protein_a_column="pa", protein_b_column="pa")
+    with pytest.raises(dplm_run.InputError, match="selected for both sequence_a and sequence_b"):
+        dplm_run.prepare_training_frame(p)
+
+
 def test_training_frame_checks(tmp_path):
     csv, _ = make_ppi_fixture(tmp_path)
     p = dplm_run.TrainParams(task="ppi", csv_path=csv, label_column="interacts", protein_a_column="protein_a",
