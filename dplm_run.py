@@ -171,6 +171,15 @@ def prepare_training_frame(p: TrainParams):
     return df.reset_index(drop=True)
 
 
+def fresh_dir(path: Path) -> Path:
+    """An EMPTY directory at `path`. Whatever an earlier request left there (a work folder reused through DPLM_WORKDIR) is
+    removed: the staged conformers and MSAs are globbed recursively, so a leftover file would be read as this request's
+    input and could stand in for a sequence the caller did not supply."""
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True)
+    return path
+
+
 def extract_conformer_zip(zip_path: Path, dest: Path) -> list[Path]:
     """Unpack an uploaded zip of BioEmu outputs and return the folders that hold batch_*.npz.
 
@@ -178,7 +187,7 @@ def extract_conformer_zip(zip_path: Path, dest: Path) -> list[Path]:
     user uploads one zip instead. Layouts accepted: one folder per BioEmu job, or all the batch_*.npz in one flat
     folder (they are then grouped by the sequence each npz carries). Members that would land outside `dest` are refused.
     """
-    dest.mkdir(parents=True, exist_ok=True)
+    fresh_dir(dest)
     total = 0
     with zipfile.ZipFile(zip_path) as zf:
         members = zf.infolist()
@@ -238,6 +247,7 @@ def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
 
 def stage_a3m(paths: list[Path], dest: Path) -> Path:
     """get_inputs._download_dynamicsplm_a3ms: one per-index subfolder each (basenames may collide)."""
+    fresh_dir(dest)
     for i, path in enumerate(paths):
         folder = dest / str(i)
         folder.mkdir(parents=True, exist_ok=True)

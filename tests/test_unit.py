@@ -245,6 +245,57 @@ def test_flat_zip_is_grouped_by_each_npz_sequence(tmp_path):
     assert {D.parse_npz_query(d) for d in dirs} == set(seqs)
 
 
+def _conformer_zip(tmp_path, name, sequence):
+    src = tmp_path / f"src_{name}"
+    write_conformer_npz(src / f"job_{name}", sequence)
+    zip_path = tmp_path / f"{name}.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in sorted(src.rglob("*.npz")):
+            zf.write(f, f.relative_to(src).as_posix())
+    return zip_path
+
+
+def test_a_staging_folder_reused_by_a_second_request_holds_only_that_requests_files(tmp_path):
+    # DPLM_WORKDIR reuse: the conformers and MSAs are globbed recursively, so a leftover file would stand in for a sequence
+    # the second request never supplied
+    seq_a, seq_b = make_sequences(2)
+    dest = tmp_path / "work" / "conformers"
+    first = dplm_run.extract_conformer_zip(_conformer_zip(tmp_path, "a", seq_a), dest)
+    assert {D.parse_npz_query(d) for d in first} == {seq_a}
+    second = dplm_run.extract_conformer_zip(_conformer_zip(tmp_path, "b", seq_b), dest)
+    assert {D.parse_npz_query(d) for d in second} == {seq_b} and not (dest / "job_a").exists()
+
+    a3m = [tmp_path / f"q{i}.a3m" for i in range(3)]
+    for f in a3m:
+        f.write_text(">q\nAAAA\n")
+    msas = tmp_path / "work" / "msas"
+    dplm_run.stage_a3m(a3m, msas)
+    assert len(list(msas.glob("**/*.a3m"))) == 3
+    dplm_run.stage_a3m(a3m[:1], msas)
+    assert [f.relative_to(msas).as_posix() for f in msas.glob("**/*.a3m")] == ["0/q0.a3m"]
+
+
+@pytest.mark.parametrize("writer", ["ppi", "property"])
+def test_an_lmdb_path_reused_by_a_second_write_keeps_none_of_the_first_rows(tmp_path, writer):
+    lmdb = pytest.importorskip("lmdb")
+
+    def write(n):
+        path = str(tmp_path / "x.lmdb")
+        if writer == "ppi":
+            df = pd.DataFrame({"sequence_a": ["AAAA"] * n, "sequence_b": ["CCCC"] * n, "label": ["0", "1", "0", "1", "0"][:n]})
+            D.write_ppi_lmdb(df, path)
+        else:
+            df = pd.DataFrame({"sequence": ["AAAA"] * n, "label": [0.5] * n})
+            D.write_property_lmdb(df, path, task_subtype="regression")
+        env = lmdb.open(path, readonly=True, lock=False)
+        entries = env.stat()["entries"]
+        env.close()
+        return entries
+
+    assert write(5) == 5 + 1  # the rows and the `length` key
+    assert write(2) == 2 + 1  # a shorter second write must not keep rows 2 to 4
+
+
 def test_no_conformers_and_no_a3m_is_an_error_not_a_network_call(tmp_path):
     with pytest.raises(dplm_run.InputError, match="Neither was supplied"):
         dplm_run.build_shp_map_for(["AAAA"], 3, "t", tmp_path, conformer_dirs=None, a3m_dir=None)

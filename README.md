@@ -123,7 +123,9 @@ Models trained by this tool only.
   easiest on a tiny validation set).
 - **Each trainer run starts from an empty `test_predictions.csv`.** The vendored trainer opens that file in append mode, so a work folder
   reused between two runs (`DPLM_WORKDIR`) made the second run return the first run's rows as well (or fail the row-count check).
-  The file is removed before the trainer starts, for training and for serving.
+  The file is removed before the trainer starts, for training and for serving. The same goes for the staged conformers and MSAs (read
+  with a recursive glob, so a leftover file from an earlier request could stand in for a sequence this request did not supply) and
+  for an LMDB path written twice: each is emptied or replaced first.
 - **A regression model carries a numeric `labelColumn` into `label`.** The built-in said the label column was "not supported for this
   model", ignored it and wrote the placeholder 0 for every row, which reads like a true target of 0. Now, when every row of the
   column is a finite number, `label` holds those numbers exactly as given; otherwise the run says so and `label` stays 0.

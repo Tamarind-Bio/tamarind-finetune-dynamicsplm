@@ -943,6 +943,7 @@ def write_ppi_lmdb(df, out_lmdb_path: str, shp_map: dict[str, dict] | None = Non
     string (from each sequence's SHP entry); shp_1/shp_2 carry the dynamics histogram."""
     import lmdb
     classes = label_classes or ["0", "1"]
+    shutil.rmtree(out_lmdb_path, ignore_errors=True)  # a path reused by an earlier run must not keep that run's rows
     env = lmdb.open(out_lmdb_path, map_size=10 * 1024 * 1024 * 1024)
     with env.begin(write=True) as txn:
         for i, row in enumerate(df.itertuples(index=False)):
@@ -975,6 +976,7 @@ def write_property_lmdb(df, out_lmdb_path: str, task_subtype: str,
       regression     → DynamicPLMRegressionDataset reads entry["fitness"]
     """
     import lmdb
+    shutil.rmtree(out_lmdb_path, ignore_errors=True)  # a path reused by an earlier run must not keep that run's rows
     env = lmdb.open(out_lmdb_path, map_size=10 * 1024 * 1024 * 1024)
     label_key = "fitness" if task_subtype == "regression" else "label"
     with env.begin(write=True) as txn:
