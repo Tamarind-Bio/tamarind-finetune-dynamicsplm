@@ -2,7 +2,7 @@
   "displayName": "Dynamics-Aware Protein Property Prediction",
   "description": "Fine-tune DynamicsPLM (SaProt-650M fused with BioEmu conformer dynamics) for protein-protein interaction (binary label) or a per-sequence property (regression or classification). Needs BioEmu conformers (a zip) or one a3m per sequence.",
   "gpuType": "L40S",
-  "memory": "24Gi",
+  "memory": "48Gi",
   "cpu": 3,
   "inputs": [
     {"name": "taskType", "type": "dropdown", "required": true, "options": ["ppi", "property"], "default": "ppi",

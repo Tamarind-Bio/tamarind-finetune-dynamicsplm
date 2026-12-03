@@ -30,7 +30,7 @@ from job_inputs import get_text, read_inputs_json, resolve_file, resolve_file_li
 
 @tm.predictor(
     gpu="L40S",
-    memory="24Gi",
+    memory="48Gi",
     task="score",
     inputs=[
         {"name": "csvFile", "type": "file", "extension": ["csv"], "required": True,

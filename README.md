@@ -104,9 +104,11 @@ Models trained by this tool only.
   ~10,000-row PPI run (20 epochs) under a day and a ~42,000-row run at about 70 hours; a custom tool is limited to 24 hours.
   Extrapolating those two numbers, a 20-epoch run fits in 24 hours for roughly 14,000 rows or fewer; for larger tables lower
   `epochs` (about 24 hours / (0.083 hours x rows / 1000) epochs). These numbers come from a code comment, not a measurement.
-- **Memory 24Gi.** The built-in used 24Gi, or 90Gi when the table has 20,000 rows or more (a rule a custom tool cannot
-  express). In the built-in, 42,000-row runs were OOM-killed at 24Gi near the end of 20 epochs. Pick a larger size for such a
-  table in the run's resource settings if your platform offers them.
+- **Memory 48Gi** (train and serve). The built-in used 24Gi, or 90Gi when the table has 20,000 rows or more (a rule a custom tool cannot
+  express). On the platform's EKS pods a 24Gi run of the 12-pair test table, finished training and was killed after the final test ("Out of memory: the
+  tool used more memory than 24Gi", exit 137, staging job dplm-sweep-11), so the declared size is 48Gi; that is the next size the platform offers, not a measured
+  need. In the built-in, 42,000-row runs were OOM-killed at 24Gi near the end of 20 epochs: for such a table pick a larger size in the run's resource settings if
+  your platform offers them.
 - **No epoch checkpoints and no resume.** The built-in could resume a restarted job from `last.ckpt` and saved LMDBs (only at
   48 GiB or more); the SDK has no equivalent, so a restarted job starts over.
 - **Predictor output has named columns** (see above) instead of a headerless TSV, plus `score`; the optional `metrics.json`

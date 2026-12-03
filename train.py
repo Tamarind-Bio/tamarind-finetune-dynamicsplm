@@ -20,7 +20,7 @@ from job_inputs import get_text, resolve_file, resolve_file_list
 
 @tm.training_run(
     gpu="L40S",
-    memory="24Gi",
+    memory="48Gi",
     cpu=3,
     timeout_hours=24,
     hyperparameters={
