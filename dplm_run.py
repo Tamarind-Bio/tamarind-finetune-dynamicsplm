@@ -337,11 +337,14 @@ def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
     """One ISOLATED folder per (folder, query sequence), for build_conformer_map (which reads the first npz of each folder).
 
     The npz files are grouped by the folder they were extracted to and, inside a folder that mixes sequences (a flat zip), by the
-    sequence each npz carries. Every group is then linked into a folder of its own under `dest/_by_sequence/<n>`, numbered in the
-    order of the sorted paths (deterministic). The readers (parse_npz_query, _shp_tensor_from_npz_dir) glob `**/batch_*.npz`, so
-    returning the extracted folders themselves would let a folder that holds one sequence's shards and a sub-folder that holds
-    another's overlap: the parent's group would read the child's shards as its own conformers. The extracted tree is left as it
-    is; the group folders hold hard links to its files (a copy where the filesystem refuses a link), so no space is used twice.
+    sequence each npz carries. Every group is then linked into a folder of its own, numbered in the order of the sorted paths
+    (deterministic), in a fresh sibling of `dest` (`<dest>_by_sequence`): an archive member can only land under `dest`, so no
+    member can name, collide with or overwrite a group folder (a member called `_by_sequence/00000/batch_0.npz` did when the
+    groups lived inside `dest`). The readers (parse_npz_query, _shp_tensor_from_npz_dir) glob `**/batch_*.npz`, so returning the
+    extracted folders themselves would let a folder that holds one sequence's shards and a sub-folder that holds another's
+    overlap: the parent's group would read the child's shards as its own conformers. The extracted tree is left as it is; the
+    group folders hold hard links to its files (a copy where the filesystem refuses a link), so no space is used twice. The
+    sibling sits in the same work folder as `dest`, so it goes with the run.
     """
     import numpy as np
 
@@ -349,7 +352,7 @@ def group_npz_dirs(npz: list[Path], dest: Path) -> list[Path]:
     for f in npz:
         by_dir.setdefault(f.parent, []).append(f)
     out: list[Path] = []
-    stage_root = dest / "_by_sequence"
+    stage_root = fresh_dir(dest.parent / f"{dest.name}_by_sequence")
     for folder, files in by_dir.items():
         seqs: dict[str, list[Path]] = {}
         for f in files:

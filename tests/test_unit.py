@@ -407,6 +407,24 @@ def test_a_folder_of_one_sequence_with_a_sub_folder_of_another_keeps_the_two_gro
     assert [d.name for d in again] == [d.name for d in dirs]
 
 
+def test_an_archive_that_has_its_own_by_sequence_folders_is_accepted(tmp_path):
+    # Codex 4789184814: with the group folders inside the extraction folder, a member called _by_sequence/00000/batch_0.npz WAS the
+    # first group folder, so linking a file onto itself raised FileExistsError and then SameFileError and refused a valid upload
+    seq_a, seq_b = make_sequences(2)
+    src = tmp_path / "src"
+    write_conformer_npz(src / "_by_sequence" / "00000", seq_a)
+    write_conformer_npz(src / "_by_sequence" / "00001", seq_b)
+    zip_path = tmp_path / "hostile_names.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for f in sorted(src.rglob("*.npz")):
+            zf.write(f, f.relative_to(src).as_posix())
+    dest = tmp_path / "dest"
+    dirs = dplm_run.extract_conformer_zip(zip_path, dest)
+    assert {D.parse_npz_query(d) for d in dirs} == {seq_a, seq_b} and len(dirs) == 2
+    assert all(dest.resolve() not in d.resolve().parents and d != dest for d in dirs)  # the groups are outside the extracted tree
+    assert (dest / "_by_sequence" / "00000" / "batch_0.npz").is_file()  # and the member landed where the archive put it
+
+
 def _conformer_zip(tmp_path, name, sequence):
     src = tmp_path / f"src_{name}"
     write_conformer_npz(src / f"job_{name}", sequence)
