@@ -78,6 +78,9 @@ def main():
             tm_track.log_dataset_safe(frame, role=role, key=key)
 
     def install(info):
+        # The only pretrained weights this run finetunes (DPLM_BASE_DIR); the BioEmu checkpoint the dynamic
+        # embedding reads is frozen, so it is not the base model.
+        tm.base_model("westlake-repl/SaProt_650M_AF2")
         sys.path.insert(0, dplm_run.D.DYNAMICSPLM_DIR)
         total_steps = params.epochs * max(1, -(-info["n_train"] // 16))  # batch size 1, accumulate_grad_batches 16
         holder["tracker"] = Tracker(

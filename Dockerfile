@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-cer
 # transitive dependency upgrade torch). The unpinned packages of the upstream environment.sh are pinned here to the versions
 # the local CPU smoke test ran with. The SDK comes from a pinned commit of the public repo (PyPI 0.7.1 lacks tm.log_dataset).
 RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cu116 \
-    https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz \
+    https://github.com/Tamarind-Bio/tamarind-cli/archive/c8aca7ebf7a488032334caa7f3eb719caeb75183.tar.gz \
     torch==1.13.1+cu116 torchvision==0.14.1+cu116 "numpy<2" "setuptools<70" \
     pytorch-lightning==1.8.4 transformers==4.28.0 "peft==0.3.0" "accelerate==0.20.3" \
     "torchmetrics==0.9.3" easydict==1.15 biopython==1.88 scipy==1.15.3 lmdb==3.0.0 pandas==2.3.3 \
